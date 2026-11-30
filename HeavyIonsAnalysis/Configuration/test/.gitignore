@@ -1,0 +1,14 @@
+# Generated HLT menus
+HLT_PbPb2023_*.py
+
+# Analysis inputs and outputs
+samples_*.txt
+*.root
+
+# CRAB artifacts
+crab.log
+crab_*/
+
+# Python artifacts
+__pycache__/
+*.pyc
