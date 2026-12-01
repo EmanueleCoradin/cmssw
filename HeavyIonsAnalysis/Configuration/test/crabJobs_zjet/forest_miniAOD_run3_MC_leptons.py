@@ -143,15 +143,16 @@ process.forest = cms.Path(
 #    process.particleFlowAnalyser +
     process.hiEvtAnalyzer +
     process.HiGenParticleAna +
-    process.muonSequence +
+#    process.muonSequence +
+    process.rhoSequence +
     process.egammaSequence +
 #    process.zdcdigi +
 #    process.QWzdcreco +
-    #process.akCs4PFJetAnalyzer +
-    process.metFilters +
-#    process.zdcanalyzer +
-    process.muonAnalyzer
-    )
+#    process.akCs4PFJetAnalyzer +
+    process.metFilters
+#    + process.zdcanalyzer
+#    + process.muonAnalyzer
+)
 
 #customisation
 process.particleFlowAnalyser.ptMin = 0.0
@@ -207,12 +208,6 @@ process.ggHiNtuplizer.outputBranches = cms.untracked.vstring(
     "mcMomPID", "mcMomKey",
     "mcMomPt", "mcMomEta", "mcMomPhi", "mcMomMass",
     "mcSube",
-
-    # Photons for potential FSR recovery
-    "nPho", "phoEt", "phoEta", "phoPhi", "phoE",
-    "phoHasPixelSeed",
-    "phoHoverE", "phoSigmaIEtaIEta_2012",
-    "pho_genMatchedIndex",
 )
 
 process.muonAnalyzer.outputBranches = cms.untracked.vstring(
@@ -245,6 +240,23 @@ process.muonAnalyzer.outputBranches = cms.untracked.vstring(
     "genEta",
     "genPhi",
     "genPID",
+)
+
+# Corrected electron collection with HI identification and isolation
+process.hiElectronsCorrected = process.hiElectrons.clone(
+    electrons = "correctedElectrons"
+)
+
+# Dedicated ntuple for corrected electrons
+process.ggHiNtuplizerCorrected = process.ggHiNtuplizer.clone(
+    electronSrc = "hiElectronsCorrected",
+    doPhotons = False
+)
+
+# Schedule the additional electron chain
+process.forest += (
+    process.hiElectronsCorrected *
+    process.ggHiNtuplizerCorrected
 )
 
 # Select the types of jets filled
@@ -307,6 +319,3 @@ process.pprimaryVertexFilter = cms.Path(process.primaryVertexFilter)
 process.load('HeavyIonsAnalysis.EventAnalysis.hffilter_cfi')
 process.pphfCoincFilter2Th4 = cms.Path(process.phfCoincFilter2Th4)
 process.pAna = cms.EndPath(process.skimanalysis)
-
-process.options.numberOfThreads = cms.untracked.uint32(2)
-process.options.numberOfStreams = cms.untracked.uint32(1)
