@@ -48,6 +48,7 @@
 #include <string>
 #include <fstream>    // For std::ifstream
 #include <map>        // For std::map
+#include <memory>
 #include <stdexcept>  // For std::runtime_error
 #include <limits>     // For std::numeric_limits
 #include <cstdlib>
@@ -282,8 +283,10 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   // --- Add files to chains ---
   for (size_t i = 0; i < matched_files.size(); i++) {
     if (inclusive){
-        data.Add(TString(matched_files[i] + leptonTree));
-        continue;
+      data.Add(TString(matched_files[i] + leptonTree));
+      if (isPbPb)
+        hiFJRhoAnalyzerFinerBins.Add(TString(matched_files[i]) + "/hiFJRhoAnalyzerFinerBins/t");
+      continue;
     }
     if (isPbPb) data.Add(TString(matched_files[i]) + "/akCs2PFJetAnalyzer/t");
     else data.Add(TString(matched_files[i]) + "/ak2PFJetAnalyzer/t");
@@ -308,6 +311,9 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     if (isPbPb) data.AddFriend("PbPbTracks");
     else data.AddFriend("ppTracks");
   }
+  else{
+    data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+  }
 
   // Calculate Total Events BEFORE initializing the Reader
   Long64_t total_events = data.GetEntries();
@@ -322,8 +328,33 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   TTreeReaderArray<Float_t> recoPhi = {fReader, isMuon ? "recoPhi" : "elePhi"};
   TTreeReaderArray<Int_t> recoCharge = {fReader, isMuon ? "recoCharge" : "eleCharge"};
   
-  if (inclusive) {
+  auto computeAvgRho = [](TTreeReaderArray<double>* rho) {
+    double sum_rho = 0;
+
+    if (!rho || rho->GetSize() == 0)
+      return 0.0;
+
+    for (unsigned int i = 0; i < rho->GetSize(); ++i) {
+      if ((*rho)[i] > 0)
+        sum_rho += (*rho)[i];
+    }
+
+    return sum_rho / rho->GetSize();
+  };
+
+  if (inclusive) {    
     std::string lepton_label = isMuon ? "\\mu\\mu": "ee";
+    std::unique_ptr<TTreeReaderArray<double>> rho;
+
+    if (isPbPb)
+      rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
+    
+    TH1D h_avg_rho(
+      "h_avg_rho",
+      ";<#rho> [GeV];Entries",
+      50, 0, 400
+    );
+
     TH1D h_mass_os(
       "h_mass_os",
       (";m_{" + lepton_label + "} [GeV];Events").c_str(),
@@ -356,7 +387,10 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
 
       if(iHighPtMinus==-1 || iHighPtPlus==-1)
         continue;
-    
+      
+      if(rho)
+        h_avg_rho.Fill(computeAvgRho(rho.get()));
+
       TLorentzVector lMinus, lPlus;
 
       lMinus.SetPtEtaPhiM(
@@ -390,7 +424,9 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         collision_type, sample_name, lepton.c_str());
 
     TFile output(outputName, "RECREATE");
-
+    
+    if(isPbPb)
+      h_avg_rho.Write();
     h_mass_os.Write();
     h_Z_pt_ll.Write();
 
@@ -1430,15 +1466,7 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     }
 
     // Calculate average rho
-    double sum_rho = 0;
-    double avg_rho = 0;
-    // Check if rho exists (pointer is not null)
-    if (rho) {
-      for (unsigned int i = 0; i < rho->GetSize(); i++) {
-        if ((*rho)[i] > 0) sum_rho += (*rho)[i]; //rho[i] > 0 to skip invalid bins, anyway HiFJRhoProducer.cc initializes rho with 1e-6
-      }
-      if (rho->GetSize() > 0) avg_rho = sum_rho / rho->GetSize();
-    }
+    double avg_rho = computeAvgRho(rho);
 
     // use binning to get the value of the weight
     if (isPbPb) {
