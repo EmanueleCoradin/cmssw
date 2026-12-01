@@ -101,6 +101,7 @@ process.correctedElectrons.correctionFile = "HeavyIonsAnalysis/EGMAnalysis/data/
 #process.hiElectrons.electrons = "correctedElectrons"
 process.ggHiNtuplizer.doGenParticles = cms.bool(True)
 process.ggHiNtuplizer.doMuons = cms.bool(False)
+process.ggHiNtuplizer.doPhotons = cms.bool(False)
 process.ggHiNtuplizer.electronSrc = "hiElectrons"
 process.egammaSequence = cms.Sequence(process.correctedElectrons * process.hiElectrons * process.ggHiNtuplizer)
 process.load("TrackingTools.TransientTrack.TransientTrackBuilder_cfi")
