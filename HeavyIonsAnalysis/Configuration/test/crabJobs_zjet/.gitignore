@@ -9,3 +9,6 @@ __pycache__/
 *.root
 *.log
 .nfs*
+
+# Sequential data submission lock
+.crab_data_sequence.lock
