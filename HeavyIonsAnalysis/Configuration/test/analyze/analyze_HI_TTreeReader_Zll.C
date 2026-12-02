@@ -347,18 +347,18 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     const std::string lepton_name = isMuon ? "#mu" : "e";
     const std::string pair_label = lepton_name + lepton_name;
     std::unique_ptr<TTreeReaderArray<double>> rho;
-    std::unique_ptr<TTreeReaderArray<bool>> muonWP;
-    std::unique_ptr<TTreeReaderArray<int>> electronWP;
+    struct WorkingPoint {
+      std::unique_ptr<TTreeReaderArray<bool>> muon;
+      std::unique_ptr<TTreeReaderArray<int>> electron;
+      TH1D h_pass_eta;
+      TH1D h_pass_pt;
+    };
+
+    std::map<std::string, WorkingPoint> workingPoints;
 
     if (isPbPb)
       rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
    
-    if (!isData){
-      if(isMuon)
-        muonWP = std::make_unique<TTreeReaderArray<bool>>(fReader, "recoMVAIsoWP95");
-      else
-        electronWP = std::make_unique<TTreeReaderArray<int>>(fReader, "eleMVAIsoWP95");
-    }
 
     TH1D h_avg_rho(
       "h_avg_rho",
@@ -366,47 +366,107 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
       50, 0, 400
     );
 
-    TH1D h_total_eta_ll(
-        "h_total_eta_ll",
-        ";#eta;Leptons", 50, -2.5, 2.5);
+    TH1D h_total_eta(
+        ("h_total_eta_" + lepton_label).c_str(),
+        (";#eta^{" + lepton_name + "};Leptons").c_str(),
+        50, -2.5, 2.5);
 
-    TH1D h_total_pt_ll(
-        "h_total_pt_ll",
-        ";p_{T} [GeV];Leptons", 50, 0, 100);
+    TH1D h_total_pt(
+        ("h_total_pt_" + lepton_label).c_str(),
+        (";p_{T}^{" + lepton_name + "} [GeV];Leptons").c_str(),
+        50, 0, 100);
 
-    TH1D h_pass_WP_eta_ll(
-        "h_pass_WP_eta_ll",
-        ";#eta;Passing leptons", 50, -2.5, 2.5);
+    h_total_eta.SetDirectory(nullptr);
+    h_total_pt.SetDirectory(nullptr);
 
-    TH1D h_pass_WP_pt_ll(
-        "h_pass_WP_pt_ll",
-        ";p_{T} [GeV];Passing leptons", 50, 0, 100);
+    // Book only the working-point branches present in the input forest.
+    // The files in a chain are expected to have the same schema.
+    auto bookWP = [&](const std::string& name, const std::string& branch) {
+      if (!data.GetTree()->GetBranch(branch.c_str())) {
+        std::cout << "Skipping unavailable WP: " << branch << std::endl;
+        return;
+      }
+
+      auto& wp = workingPoints[name];
+      if (isMuon)
+        wp.muon = std::make_unique<TTreeReaderArray<bool>>(fReader, branch.c_str());
+      else
+        wp.electron = std::make_unique<TTreeReaderArray<int>>(fReader, branch.c_str());
+
+      wp.h_pass_eta.SetDirectory(nullptr);
+      wp.h_pass_eta.SetName(("h_pass_" + name + "_eta_" + lepton_label).c_str());
+      wp.h_pass_eta.SetTitle((";#eta^{" + lepton_name + "};Passing leptons").c_str());
+      wp.h_pass_eta.SetBins(50, -2.5, 2.5);
+
+      wp.h_pass_pt.SetDirectory(nullptr);
+      wp.h_pass_pt.SetName(("h_pass_" + name + "_pt_" + lepton_label).c_str());
+      wp.h_pass_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Passing leptons").c_str());
+      wp.h_pass_pt.SetBins(50, 0, 100);
+    };
+
+    if (!isData && total_events > 0) {
+      if (data.LoadTree(0) < 0 || !data.GetTree())
+        throw std::runtime_error("Cannot load the first lepton tree");
+
+      if (isMuon) {
+        bookWP("TightID", "recoIDTight");
+
+        for (int wp : {80, 85, 90, 95}) {
+          const std::string label = "MVAIsoWP" + std::to_string(wp);
+          bookWP(label, "reco" + label);
+        }
+      } else {
+        for (int wp : {80, 85, 90, 95}) {
+          const std::string id = "MVAIdWP" + std::to_string(wp);
+          const std::string iso = "MVAIsoWP" + std::to_string(wp);
+          bookWP(id, "ele" + id);
+          bookWP(iso, "ele" + iso);
+        }
+
+        for (int wp : {70, 80, 90, 95}) {
+          const std::string label = "CutIdWP" + std::to_string(wp);
+          bookWP(label, "ele" + label);
+        }
+      }
+    }
 
     TH1D h_mass_os(
       "h_mass_os",
-      (";m_{" + lepton_label + "} [GeV];Events").c_str(),
+      (";m_{" + pair_label + "} [GeV];Events").c_str(),
       100, 0, 200
     );
 
     TH1D h_Z_pt_ll(
       "h_Z_pt_ll",
-      (";p_{T}^{" + lepton_label + "} [GeV];Events").c_str(),
+      (";p_{T}^{" + pair_label + "} [GeV];Events").c_str(),
       30, 0, 300
     );
 
     h_mass_os.SetDirectory(nullptr);
     
+    Long64_t processed_events = 0;
     while (fReader.Next()) {
-      // Get statistics on reconstruction efficiency vs WP
-      if(!isData){
-        for (int i = 0; i < *nReco; i++){
-          h_total_eta_ll.Fill(recoEta[i]);
-          h_total_pt_ll.Fill(recoPt[i]);
+      ++processed_events;
 
-          const bool passWP = isMuon ? (*muonWP)[i]: (*electronWP)[i] > 0;
-          if (passWP){
-            h_pass_WP_eta_ll.Fill(recoEta[i]);
-            h_pass_WP_pt_ll.Fill(recoPt[i]);
+      // WP passing fractions conditional on reconstruction, before pair selection.
+      if (!isData) {
+        for (auto& [name, wp] : workingPoints) {
+          const auto size = isMuon ? wp.muon->GetSize() : wp.electron->GetSize();
+          if (size != static_cast<size_t>(*nReco))
+            throw std::runtime_error("Inconsistent lepton multiplicity for " + name);
+        }
+
+        for (int i = 0; i < *nReco; ++i) {
+          h_total_eta.Fill(recoEta[i]);
+          h_total_pt.Fill(recoPt[i]);
+
+          for (auto& [name, wp] : workingPoints) {
+            // Electron flags are integers: only positive values pass.
+            const bool passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
+            if (passWP) {
+              wp.h_pass_eta.Fill(recoEta[i]);
+              wp.h_pass_pt.Fill(recoPt[i]);
+            }
           }
         }
       }
@@ -461,6 +521,10 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
        h_Z_pt_ll.Fill(Z.Pt());
     }
 
+    // Do not write partial efficiency histograms if a later file fails reader setup.
+    if (!isData && processed_events != total_events)
+      throw std::runtime_error("Incomplete inclusive MC event loop");
+
     TString outputName = Form(
         "inclusive_%s_%s_%s.root",
         collision_type, sample_name, lepton.c_str());
@@ -470,27 +534,28 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     if(isPbPb)
       h_avg_rho.Write();
     
-    if(!isData) {
-      TH1D h_effic_WP_eta_ll(h_pass_WP_eta_ll);
-      h_effic_WP_eta_ll.SetName("h_effic_WP_eta_ll");
-      h_effic_WP_eta_ll.SetTitle(";#eta;Efficiency");
+    if (!isData) {
+      h_total_eta.Write();
+      h_total_pt.Write();
 
-      TH1D h_effic_WP_pt_ll(h_pass_WP_pt_ll);
-      h_effic_WP_pt_ll.SetName("h_effic_WP_pt_ll");
-      h_effic_WP_pt_ll.SetTitle(";p_{T} [GeV];Efficiency");
+      for (auto& [name, wp] : workingPoints) {
+        TH1D h_effic_eta(wp.h_pass_eta);
+        h_effic_eta.SetDirectory(nullptr);
+        h_effic_eta.SetName(("h_effic_" + name + "_eta_" + lepton_label).c_str());
+        h_effic_eta.SetTitle((";#eta^{" + lepton_name + "};Efficiency").c_str());
+        h_effic_eta.Divide(&wp.h_pass_eta, &h_total_eta, 1., 1., "B");
 
-      h_effic_WP_eta_ll.Divide(&h_pass_WP_eta_ll, &h_total_eta_ll, 1., 1., "B");
+        TH1D h_effic_pt(wp.h_pass_pt);
+        h_effic_pt.SetDirectory(nullptr);
+        h_effic_pt.SetName(("h_effic_" + name + "_pt_" + lepton_label).c_str());
+        h_effic_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Efficiency").c_str());
+        h_effic_pt.Divide(&wp.h_pass_pt, &h_total_pt, 1., 1., "B");
 
-      h_effic_WP_pt_ll.Divide(&h_pass_WP_pt_ll, &h_total_pt_ll, 1., 1., "B");
-
-      h_total_eta_ll.Write();
-      h_total_pt_ll.Write();
-
-      h_pass_WP_eta_ll.Write();
-      h_pass_WP_pt_ll.Write();
-
-      h_effic_WP_eta_ll.Write();
-      h_effic_WP_pt_ll.Write();
+        wp.h_pass_eta.Write();
+        wp.h_pass_pt.Write();
+        h_effic_eta.Write();
+        h_effic_pt.Write();
+      }
     }
 
     h_mass_os.Write();
