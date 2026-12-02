@@ -97,8 +97,9 @@ process.load('HeavyIonsAnalysis.EGMAnalysis.hiElectrons_cfi')
 process.load('HeavyIonsAnalysis.EGMAnalysis.correctedPatElectronProducer_cfi')
 process.correctedElectrons = process.correctedPatElectronProducer.clone(src = "slimmedElectrons", centrality = "centralityBin:HFtowers")
 process.correctedElectrons.correctionFile = "HeavyIonsAnalysis/EGMAnalysis/data/SSHIRun2023A.dat"
-process.hiElectrons.electrons = "correctedElectrons"
+process.hiElectrons.electrons = "slimmedElectrons"
 process.ggHiNtuplizer.doMuons = cms.bool(False)
+process.ggHiNtuplizer.doPhotons = cms.bool(False)
 process.ggHiNtuplizer.electronSrc = "hiElectrons"
 process.egammaSequence = cms.Sequence(process.correctedElectrons * process.hiElectrons * process.ggHiNtuplizer)
 process.load("TrackingTools.TransientTrack.TransientTrackBuilder_cfi")
@@ -147,7 +148,7 @@ process.forest = cms.Path(
 #    process.l1object +
     process.trackSequencePbPb +
     #process.particleFlowAnalyser +
-    process.muonSequence +
+    process.rhoSequence +
     process.egammaSequence
     #process.zdcdigi +
     #process.QWzdcreco +
@@ -199,10 +200,23 @@ process.ggHiNtuplizer.outputBranches = cms.untracked.vstring(
     "eleSCEn", "eleSCRawEn",
     "eleR9", "eleR9Full5x5",
 
-    # Photons for potential FSR recovery
-    "nPho", "phoEt", "phoEta", "phoPhi", "phoE",
-    "phoHasPixelSeed",
-    "phoHoverE", "phoSigmaIEtaIEta_2012",
+)
+
+# Corrected electron collection with HI identification and isolation
+process.hiElectronsCorrected = process.hiElectrons.clone(
+    electrons = "correctedElectrons"
+)
+
+# Dedicated ntuple for corrected electrons
+process.ggHiNtuplizerCorrected = process.ggHiNtuplizer.clone(
+    electronSrc = "hiElectronsCorrected",
+    doPhotons = False
+)
+
+# Schedule the additional electron chain
+process.forest += (
+    process.hiElectronsCorrected *
+    process.ggHiNtuplizerCorrected
 )
 
 # Select the types of jets filled
@@ -212,7 +226,7 @@ jetAbsEtaMax = 2.5
 
 # Choose which additional information is added to jet trees
 doHIJetID = True             # Fill jet ID and composition information branches
-doWTARecluster = True        # Add jet phi and eta for WTA axis
+doWTARecluster = False        # Add jet phi and eta for WTA axis
 doBtagging  =  False         # Note that setting to True increases computing time a lot
 
 # 0 means use original mini-AOD jets, otherwise use R value, e.g., 3,4,8
@@ -333,4 +347,3 @@ process.skimanalysis.superFilters = cms.vstring("zEESkimPath")
 process.options.numberOfThreads = cms.untracked.uint32(2)
 process.options.numberOfStreams = cms.untracked.uint32(1)
 process.options.wantSummary = cms.untracked.bool(True)
-
