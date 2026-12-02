@@ -1,7 +1,7 @@
 from CRABClient.UserUtilities import config
 config = config()
 
-config.General.requestName = 'PbPb23_DATA_HIPhysicsRawPrime1_v1_test3'
+config.General.requestName = 'PbPb23_DATA_HIPhysicsRawPrime1_v2_10pct'
 
 config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'
@@ -13,7 +13,9 @@ config.JobType.allowUndistributedCMSSW = True
 config.Data.inputDataset = '/HIPhysicsRawPrime1/HIRun2023A-PromptReco-v2/MINIAOD'
 config.Data.splitting = 'LumiBased'
 config.Data.unitsPerJob = 1000
-config.Data.totalUnits = -1
+# Approximately 10% of the 35508 certified lumisections in the golden JSON.
+# This is a lumi cap, not an exact fraction of events or integrated luminosity.
+config.Data.totalUnits = 3551
 config.Data.publication = False
 config.Data.inputDBS = 'global'
 config.Data.outputDatasetTag = config.General.requestName
