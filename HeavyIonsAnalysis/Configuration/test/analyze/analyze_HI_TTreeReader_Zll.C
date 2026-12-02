@@ -343,23 +343,51 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   };
 
   if (inclusive) {    
-    std::string lepton_label = isMuon ? "\\mu\\mu": "ee";
+    const std::string lepton_label = isMuon ? "mumu" : "ee";
+    const std::string lepton_name = isMuon ? "#mu" : "e";
+    const std::string pair_label = lepton_name + lepton_name;
     std::unique_ptr<TTreeReaderArray<double>> rho;
+    std::unique_ptr<TTreeReaderArray<bool>> muonWP;
+    std::unique_ptr<TTreeReaderArray<int>> electronWP;
 
     if (isPbPb)
       rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
-    
+   
+    if (!isData){
+      if(isMuon)
+        muonWP = std::make_unique<TTreeReaderArray<bool>>(fReader, "recoMVAIsoWP95");
+      else
+        electronWP = std::make_unique<TTreeReaderArray<int>>(fReader, "eleMVAIsoWP95");
+    }
+
     TH1D h_avg_rho(
       "h_avg_rho",
       ";<#rho> [GeV];Entries",
       50, 0, 400
     );
 
+    TH1D h_total_eta_ll(
+        "h_total_eta_ll",
+        ";#eta;Leptons", 50, -2.5, 2.5);
+
+    TH1D h_total_pt_ll(
+        "h_total_pt_ll",
+        ";p_{T} [GeV];Leptons", 50, 0, 100);
+
+    TH1D h_pass_WP_eta_ll(
+        "h_pass_WP_eta_ll",
+        ";#eta;Passing leptons", 50, -2.5, 2.5);
+
+    TH1D h_pass_WP_pt_ll(
+        "h_pass_WP_pt_ll",
+        ";p_{T} [GeV];Passing leptons", 50, 0, 100);
+
     TH1D h_mass_os(
       "h_mass_os",
       (";m_{" + lepton_label + "} [GeV];Events").c_str(),
       100, 0, 200
     );
+
     TH1D h_Z_pt_ll(
       "h_Z_pt_ll",
       (";p_{T}^{" + lepton_label + "} [GeV];Events").c_str(),
@@ -368,10 +396,24 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
 
     h_mass_os.SetDirectory(nullptr);
     
-    // Look for the ll pair with highest pT
     while (fReader.Next()) {
-      if (*nReco < 2) continue;
+      // Get statistics on reconstruction efficiency vs WP
+      if(!isData){
+        for (int i = 0; i < *nReco; i++){
+          h_total_eta_ll.Fill(recoEta[i]);
+          h_total_pt_ll.Fill(recoPt[i]);
 
+          const bool passWP = isMuon ? (*muonWP)[i]: (*electronWP)[i] > 0;
+          if (passWP){
+            h_pass_WP_eta_ll.Fill(recoEta[i]);
+            h_pass_WP_pt_ll.Fill(recoPt[i]);
+          }
+        }
+      }
+
+      if (*nReco < 2) continue;
+      
+      // Look for the ll pair with highest pT
       int iHighPtMinus = -1;
       int iHighPtPlus = -1;
       for (int i = 0; i < *nReco; ++i) {
@@ -424,9 +466,33 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         collision_type, sample_name, lepton.c_str());
 
     TFile output(outputName, "RECREATE");
-    
+  
     if(isPbPb)
       h_avg_rho.Write();
+    
+    if(!isData) {
+      TH1D h_effic_WP_eta_ll(h_pass_WP_eta_ll);
+      h_effic_WP_eta_ll.SetName("h_effic_WP_eta_ll");
+      h_effic_WP_eta_ll.SetTitle(";#eta;Efficiency");
+
+      TH1D h_effic_WP_pt_ll(h_pass_WP_pt_ll);
+      h_effic_WP_pt_ll.SetName("h_effic_WP_pt_ll");
+      h_effic_WP_pt_ll.SetTitle(";p_{T} [GeV];Efficiency");
+
+      h_effic_WP_eta_ll.Divide(&h_pass_WP_eta_ll, &h_total_eta_ll, 1., 1., "B");
+
+      h_effic_WP_pt_ll.Divide(&h_pass_WP_pt_ll, &h_total_pt_ll, 1., 1., "B");
+
+      h_total_eta_ll.Write();
+      h_total_pt_ll.Write();
+
+      h_pass_WP_eta_ll.Write();
+      h_pass_WP_pt_ll.Write();
+
+      h_effic_WP_eta_ll.Write();
+      h_effic_WP_pt_ll.Write();
+    }
+
     h_mass_os.Write();
     h_Z_pt_ll.Write();
 
