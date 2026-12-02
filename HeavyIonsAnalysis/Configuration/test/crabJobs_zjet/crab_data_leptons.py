@@ -1,10 +1,13 @@
+import os
 from CRABClient.UserUtilities import config
 config = config()
 
-# Conservative restart: process only Prime0 until stage-out is validated.
-prime = 0
+# Submit one partition per task; the sequential driver staggers Prime0-3.
+prime = int(os.environ.get('HI_PHYSICS_RAW_PRIME', '0'))
+if prime not in range(4):
+    raise ValueError('HI_PHYSICS_RAW_PRIME must be between 0 and 3')
 
-config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v2_1part_retry1'
+config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v2_4parts_retry1'
 
 config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'
