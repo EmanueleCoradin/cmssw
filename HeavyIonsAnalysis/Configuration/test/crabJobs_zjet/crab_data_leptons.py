@@ -19,7 +19,7 @@ config.JobType.allowUndistributedCMSSW = True
 
 config.Data.inputDataset = f'/HIPhysicsRawPrime{prime}/HIRun2023A-PromptReco-v2/MINIAOD'
 config.Data.splitting = 'LumiBased'
-config.Data.unitsPerJob = 1000
+config.Data.unitsPerJob = 100
 # Process all certified lumisections of the selected partition.
 config.Data.totalUnits = -1
 config.Data.publication = False
