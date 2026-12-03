@@ -2,7 +2,7 @@
 // Incremental development based on the original Trieste Z -> mu mu analysis.
 // Authors: Emanuele Coradin, Raffaele Delli Gatti
 // Reference: cms-ts/cmssw at 24818506602796f751e8665cd31aca601e06f1cb
-// Currently produces unweighted inclusive dilepton and jet diagnostics.
+// Currently produces unweighted dilepton and cumulative jet selection diagnostics.
 // The original full dimuon analysis is preserved in analyze_HI_TTreeReader_ZMM.C.
 
 #include <algorithm>
@@ -324,14 +324,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   h_lepton_pt.SetDirectory(nullptr);
   h_lepton_eta.SetDirectory(nullptr);
 
-  // Add here the fields you want to read from the forested data
-  struct JetCollection {
-    std::unique_ptr<TTreeReaderValue<Int_t>> nref;
-    std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Transverse momentum before PAT-level JEC
-    std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // Transverse momentum stored after PAT-level corrections
-    std::unique_ptr<TTreeReaderArray<Float_t>> eta;
-    std::unique_ptr<TTreeReaderArray<Float_t>> phi;
-
+  // Common histogram set, reused at each stage and for each radius.
+  struct JetHistograms {
     TH1D h_njet;
     TH1D h_jet_rawpt;
     TH1D h_jet_pt;
@@ -344,6 +338,93 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     TH2D h2_jet_jec_factor_vs_rawpt;
     TH2D h2_jet_jec_factor_vs_eta;
 
+    void book(int r) {
+      h_njet.SetDirectory(nullptr);
+      h_njet.SetName("h_njet");
+      h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
+      h_njet.SetBins(20, -0.5, 19.5);
+
+      h_jet_rawpt.SetDirectory(nullptr);
+      h_jet_rawpt.SetName("h_jet_rawpt");
+      h_jet_rawpt.SetTitle(";Raw jet p_{T} [GeV];Jets");
+      h_jet_rawpt.SetBins(100, 0, 300);
+
+      h_jet_pt.SetDirectory(nullptr);
+      h_jet_pt.SetName("h_jet_pt");
+      h_jet_pt.SetTitle(";Jet p_{T} [GeV];Jets");
+      h_jet_pt.SetBins(100, 0, 300);
+
+      h_jet_eta.SetDirectory(nullptr);
+      h_jet_eta.SetName("h_jet_eta");
+      h_jet_eta.SetTitle(";Jet #eta;Jets");
+      h_jet_eta.SetBins(50, -2.5, 2.5);
+
+      h_deltaR_Zj.SetDirectory(nullptr);
+      h_deltaR_Zj.SetName("h_deltaR_Zj");
+      h_deltaR_Zj.SetTitle(";#Delta R_{Zj};Jets");
+      h_deltaR_Zj.SetBins(60, 0, 6);
+
+      h_deltaPhi_Zj.SetDirectory(nullptr);
+      h_deltaPhi_Zj.SetName("h_deltaPhi_Zj");
+      h_deltaPhi_Zj.SetTitle(";#Delta#phi_{Zj};Jets");
+      h_deltaPhi_Zj.SetBins(64, 0, TMath::Pi());
+
+      h_min_deltaR_lj.SetDirectory(nullptr);
+      h_min_deltaR_lj.SetName("h_min_deltaR_lj");
+      h_min_deltaR_lj.SetTitle(";min #Delta R_{lj};Jets");
+      h_min_deltaR_lj.SetBins(60, 0, 6);
+
+      h2_jet_jec_factor_vs_rawpt.SetDirectory(nullptr);
+      h2_jet_jec_factor_vs_rawpt.SetName("h2_jet_jec_factor_vs_rawpt");
+      h2_jet_jec_factor_vs_rawpt.SetTitle(";Raw jet p_{T} [GeV];C_{forest};Jets");
+      h2_jet_jec_factor_vs_rawpt.SetBins(100, 0, 300, 200, 0, 3);
+
+      h2_jet_jec_factor_vs_eta.SetDirectory(nullptr);
+      h2_jet_jec_factor_vs_eta.SetName("h2_jet_jec_factor_vs_eta");
+      h2_jet_jec_factor_vs_eta.SetTitle(";Jet #eta;C_{forest};Jets");
+      h2_jet_jec_factor_vs_eta.SetBins(50, -2.5, 2.5, 200, 0, 3);
+    }
+
+    // Fill one entry per jet. Multiplicity is filled once per event.
+    void fill(float rawpt, float pt, float eta, double deltaR_Zj,
+              double deltaPhi_Zj, double minDeltaR) {
+      h_jet_rawpt.Fill(rawpt);
+      h_jet_pt.Fill(pt);
+      h_jet_eta.Fill(eta);
+      h_deltaR_Zj.Fill(deltaR_Zj);
+      h_deltaPhi_Zj.Fill(deltaPhi_Zj);
+      h_min_deltaR_lj.Fill(minDeltaR);
+
+      // Effective forest-level JEC (pt is the stored PAT momentum).
+      if (rawpt > 0) {
+        const auto c_forest = pt / rawpt;
+        h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
+        h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
+      }
+    }
+
+    void write() {
+      h_njet.Write();
+      h_jet_rawpt.Write();
+      h_jet_pt.Write();
+      h_jet_eta.Write();
+      h_deltaR_Zj.Write();
+      h_deltaPhi_Zj.Write();
+      h_min_deltaR_lj.Write();
+      h2_jet_jec_factor_vs_rawpt.Write();
+      h2_jet_jec_factor_vs_eta.Write();
+    }
+  };
+
+  // One set of branch readers per radius, with independent histograms per stage.
+  struct JetCollection {
+    std::unique_ptr<TTreeReaderValue<Int_t>> nref;
+    std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Before PAT-level JEC
+    std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
+    std::unique_ptr<TTreeReaderArray<Float_t>> eta;
+    std::unique_ptr<TTreeReaderArray<Float_t>> phi;
+
+    std::map<std::string, JetHistograms> histograms;
   };
 
   std::map<int, JetCollection> jets;
@@ -359,51 +440,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
     jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
 
-    // Initialize histrograms
-    jet.h_njet.SetDirectory(nullptr);
-    jet.h_njet.SetName("h_njet");
-    jet.h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
-    jet.h_njet.SetBins(20, -0.5, 19.5);
-
-    jet.h_jet_rawpt.SetDirectory(nullptr);
-    jet.h_jet_rawpt.SetName("h_jet_rawpt");
-    jet.h_jet_rawpt.SetTitle(";Raw jet p_{T} [GeV];Jets");
-    jet.h_jet_rawpt.SetBins(100, 0, 300);
-
-    jet.h_jet_pt.SetDirectory(nullptr);
-    jet.h_jet_pt.SetName("h_jet_pt");
-    jet.h_jet_pt.SetTitle(";Jet p_{T} [GeV];Jets");
-    jet.h_jet_pt.SetBins(100, 0, 300);
-
-    jet.h_jet_eta.SetDirectory(nullptr);
-    jet.h_jet_eta.SetName("h_jet_eta");
-    jet.h_jet_eta.SetTitle(";Jet #eta;Jets");
-    jet.h_jet_eta.SetBins(50, -2.5, 2.5);
-
-    jet.h_deltaR_Zj.SetDirectory(nullptr);
-    jet.h_deltaR_Zj.SetName("h_deltaR_Zj");
-    jet.h_deltaR_Zj.SetTitle(";#Delta R_{Zj};Jets");
-    jet.h_deltaR_Zj.SetBins(60, 0, 6);
-
-    jet.h_deltaPhi_Zj.SetDirectory(nullptr);
-    jet.h_deltaPhi_Zj.SetName("h_deltaPhi_Zj");
-    jet.h_deltaPhi_Zj.SetTitle(";#Delta#phi_{Zj};Jets");
-    jet.h_deltaPhi_Zj.SetBins(64, 0, TMath::Pi());
-
-    jet.h_min_deltaR_lj.SetDirectory(nullptr);
-    jet.h_min_deltaR_lj.SetName("h_min_deltaR_lj");
-    jet.h_min_deltaR_lj.SetTitle(";min #Delta R_{lj};Jets");
-    jet.h_min_deltaR_lj.SetBins(60, 0, 6);
-
-    jet.h2_jet_jec_factor_vs_rawpt.SetDirectory(nullptr);
-    jet.h2_jet_jec_factor_vs_rawpt.SetName("h2_jet_jec_factor_vs_rawpt");
-    jet.h2_jet_jec_factor_vs_rawpt.SetTitle(";Raw jet p_{T} [GeV];C_{forest};Jets");
-    jet.h2_jet_jec_factor_vs_rawpt.SetBins(100, 0, 300, 200, 0, 3);
-
-    jet.h2_jet_jec_factor_vs_eta.SetDirectory(nullptr);
-    jet.h2_jet_jec_factor_vs_eta.SetName("h2_jet_jec_factor_vs_eta");
-    jet.h2_jet_jec_factor_vs_eta.SetTitle(";Jet #eta;C_{forest};Jets");
-    jet.h2_jet_jec_factor_vs_eta.SetBins(50, -2.5, 2.5, 200, 0, 3);
+    // Book identical distributions for each cumulative selection stage.
+    for (const auto& stage : jetStages)
+      jet.histograms[stage].book(r);
   }
 
   Long64_t processed_events = 0;
@@ -487,46 +526,64 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     h_lepton_eta.Fill(lMinus.Eta());
     h_lepton_eta.Fill(lPlus.Eta());
 
-    // Jet multiplicity conditional on the selected dilepton event.
-    // Count all stored jets: no additional jet selection or cleaning.
+    // Jet distributions conditional on the selected dilepton event.
     for (auto& [r, jet] : jets) {
       const auto nref = **jet.nref;
       if (nref < 0)
         throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
-      jet.h_njet.Fill(nref);
 
-      // Fill the hitrograms on jet distributions
-      for (auto i = 0; i < nref; i++){
+      auto& inclusive = jet.histograms.at("Inclusive");
+      auto& kinematic = jet.histograms.at("Kinematic");
+      auto& cleaned = jet.histograms.at("LeptonCleaning");
+      auto& recoil = jet.histograms.at("Recoil");
+
+      int nKinematic = 0;
+      int nCleaned = 0;
+      int nRecoil = 0;
+
+      for (auto i = 0; i < nref; ++i) {
         const auto rawpt = (*jet.rawpt)[i];
         const auto pt    = (*jet.pt)[i];
         const auto eta   = (*jet.eta)[i];
         const auto phi   = (*jet.phi)[i];
 
-        jet.h_jet_rawpt.Fill(rawpt);
-        jet.h_jet_pt.Fill(pt);
-        jet.h_jet_eta.Fill(eta);
-
-        // Jet four-vector for angular calculations
         TLorentzVector jetP4;
         jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
 
-        jet.h_deltaR_Zj.Fill(Z.DeltaR(jetP4));
-        jet.h_deltaPhi_Zj.Fill(std::abs(Z.DeltaPhi(jetP4)));
-
+        const auto deltaR_Zj = Z.DeltaR(jetP4);
+        const auto deltaPhi_Zj = std::abs(Z.DeltaPhi(jetP4));
         const auto minDeltaR = std::min(
             lMinus.DeltaR(jetP4),
             lPlus.DeltaR(jetP4));
 
-        jet.h_min_deltaR_lj.Fill(minDeltaR);
+        // Inclusive: all stored jets.
+        inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
-        // Effective forest-level JEC
-        if (rawpt > 0) {
-          const auto c_forest = pt / rawpt;
+        // Kinematic selection: use stored PAT pt for now.
+        // Analysis-level JEC and JER will precede this cut when introduced.
+        if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
+          continue;
+        ++nKinematic;
+        kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
-          jet.h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
-          jet.h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
-        }
+        // Lepton-jet cleaning (both leptons).
+        if (minDeltaR < leptonJetDeltaRMin)
+          continue;
+        ++nCleaned;
+        cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+
+        // Recoil selection.
+        if (deltaPhi_Zj <= recoilDeltaPhiMin)
+          continue;
+        ++nRecoil;
+        recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
       }
+
+      // Fill once per selected dilepton event, including zero surviving jets.
+      inclusive.h_njet.Fill(nref);
+      kinematic.h_njet.Fill(nKinematic);
+      cleaned.h_njet.Fill(nCleaned);
+      recoil.h_njet.Fill(nRecoil);
     }
   }
 
@@ -595,20 +652,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (!jets.empty()) {
     auto* jetDir = output.mkdir("Jets");
     for (auto& [r, jet] : jets) {
-      jetDir->mkdir(Form("R0%d", r))->cd();
-
-      jet.h_njet.Write();
-
-      jet.h_jet_rawpt.Write();
-      jet.h_jet_pt.Write();
-      jet.h_jet_eta.Write();
-
-      jet.h_deltaR_Zj.Write();
-      jet.h_deltaPhi_Zj.Write();
-      jet.h_min_deltaR_lj.Write();
-
-      jet.h2_jet_jec_factor_vs_rawpt.Write();
-      jet.h2_jet_jec_factor_vs_eta.Write();
+      auto* radiusDir = jetDir->mkdir(Form("R0%d", r));
+      for (const auto& stage : jetStages) {
+        radiusDir->mkdir(stage.c_str())->cd();
+        jet.histograms.at(stage).write();
+      }
     }
   }
 
