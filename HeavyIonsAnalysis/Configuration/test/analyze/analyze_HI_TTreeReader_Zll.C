@@ -113,6 +113,9 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   }
 
   // --- Initialize TTrees ---
+  const std::vector<int> jetRadii = {2, 3, 4};
+  std::map<int, std::string> inclusiveJetPaths;
+  std::map<int, std::unique_ptr<TChain>> inclusiveJetTrees;
   TChain data("data"), EventTree("EventTree"), HiTree("HiTree"),
          skimanalysis("skimanalysis"), hltanalysis("hltanalysis"),
          hiFJRhoAnalyzerFinerBins("hiFJRhoAnalyzerFinerBins"), ppTracks("ppTracks"), PbPbTracks("PbPbTracks");
@@ -282,12 +285,67 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   const char* leptonTree = isMuon ? "/muonAnalyzer/MuonTree" 
     : corrected_electrons ? "/ggHiNtuplizerCorrected/EventTree" : "/ggHiNtuplizer/EventTree";
 
+  // Discover the available R = 0.2, 0.3 and 0.4 jet collections.
+  // Validate entry counts per file, since friend chains use entry alignment.
+  // Accept a consistent subset of radii, including older lepton-only forests.
+  if (inclusive) {
+    bool firstFile = true;
+    for (const auto& path : matched_files) {
+      TDirectory::TContext context;
+      std::unique_ptr<TFile> file(TFile::Open(path.c_str(), "READ"));
+      if (!file || file->IsZombie() || file->TestBit(TFile::kRecovered))
+        throw std::runtime_error("Cannot open intact input file: " + path);
+
+      auto* leptons = file->Get<TTree>(leptonTree + 1);
+      if (!leptons)
+        throw std::runtime_error("Missing lepton tree in " + path);
+      if (isPbPb) {
+        auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
+        if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
+          throw std::runtime_error("Missing or misaligned rho tree in " + path);
+      }
+
+      std::map<int, std::string> available;
+      for (int r : jetRadii) {
+        std::string treePath = Form(isPbPb ? "akCs%dPFJetAnalyzer/t" : "ak%dPFJetAnalyzer/t", r);
+        auto* tree = file->Get<TTree>(treePath.c_str());
+        // pp ak0 denotes original MiniAOD R=0.4 jets, not radius zero.
+        // Prefer the explicit ak4 collection when both are available.
+        if (!tree && !isPbPb && r == 4) {
+          treePath = "ak0PFJetAnalyzer/t";
+          tree = file->Get<TTree>(treePath.c_str());
+        }
+        if (!tree)
+          continue;
+        available.emplace(r, treePath);
+        if (tree->GetEntries() != leptons->GetEntries())
+          throw std::runtime_error("Jet/lepton entry count mismatch for " + treePath + " in " + path);
+        if (!tree->GetBranch("nref"))
+          throw std::runtime_error("Missing nref branch for " + treePath + " in " + path);
+      }
+
+      if (!firstFile && available != inclusiveJetPaths)
+        throw std::runtime_error("Mixed jet schemas in inclusive sample: " + path);
+      inclusiveJetPaths = available;
+      firstFile = false;
+    }
+
+    for (const auto& [r, treePath] : inclusiveJetPaths) {
+      inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
+      std::cout << "Inclusive R = " << r / 10. << " jets: " << treePath << std::endl;
+    }
+    if (inclusiveJetTrees.empty())
+      std::cout << "No jet trees available: running lepton-only inclusive analysis" << std::endl;
+  }
+
   // --- Add files to chains ---
   for (size_t i = 0; i < matched_files.size(); i++) {
     if (inclusive){
       data.Add(TString(matched_files[i] + leptonTree));
       if (isPbPb)
         hiFJRhoAnalyzerFinerBins.Add(TString(matched_files[i]) + "/hiFJRhoAnalyzerFinerBins/t");
+      for (auto& [r, tree] : inclusiveJetTrees)
+        tree->Add(TString(matched_files[i] + "/" + inclusiveJetPaths.at(r)));
       continue;
     }
     if (isPbPb) data.Add(TString(matched_files[i]) + "/akCs2PFJetAnalyzer/t");
@@ -314,11 +372,27 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     else data.AddFriend("ppTracks");
   }
   else{
-    data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+    if (isPbPb)
+      data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+    for (auto& [r, tree] : inclusiveJetTrees)
+      data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
   }
 
   // Calculate Total Events BEFORE initializing the Reader
   Long64_t total_events = data.GetEntries();
+
+  if (inclusive) {
+    if (isPbPb && hiFJRhoAnalyzerFinerBins.GetEntries() != total_events)
+      throw std::runtime_error("Inclusive lepton/rho chain entry count mismatch");
+    for (auto& [r, tree] : inclusiveJetTrees) {
+      if (tree->GetEntries() != total_events)
+        throw std::runtime_error("Inclusive jet/lepton chain entry count mismatch for R0" + std::to_string(r));
+    }
+
+    // Inspect the first tree for WP branches before creating the reader.
+    if (!isData && total_events > 0 && (data.LoadTree(0) < 0 || !data.GetTree()))
+      throw std::runtime_error("Cannot load the first lepton tree");
+  }
 
   // Initialize Reader AFTER touching the Chain
   TTreeReader fReader(&data);
@@ -407,9 +481,6 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     };
 
     if (!isData && total_events > 0) {
-      if (data.LoadTree(0) < 0 || !data.GetTree())
-        throw std::runtime_error("Cannot load the first lepton tree");
-
       if (isMuon) {
         bookWP("TightID", "recoIDTight");
 
@@ -444,8 +515,41 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
       30, 0, 300
     );
 
+    TH1D h_lepton_pt(
+        ("h_lepton_pt_" + lepton_label).c_str(),
+        (";p_{T}^{" + lepton_name + "} [GeV];Entries").c_str(),
+        50, 0, 100);
+
+    TH1D h_lepton_eta(
+        ("h_lepton_eta_" + lepton_label).c_str(),
+        (";#eta^{" + lepton_name + "};Entries").c_str(),
+        50, -2.5, 2.5);
+
+    h_avg_rho.SetDirectory(nullptr);
     h_mass_os.SetDirectory(nullptr);
-    
+    h_Z_pt_ll.SetDirectory(nullptr);
+    h_lepton_pt.SetDirectory(nullptr);
+    h_lepton_eta.SetDirectory(nullptr);
+
+    struct JetCollection {
+      std::unique_ptr<TTreeReaderValue<Int_t>> nref;
+      TH1D h_njet;
+    };
+
+    std::map<int, JetCollection> jets;
+
+    for (const auto& [r, tree] : inclusiveJetTrees) {
+      auto& jet = jets[r];
+      const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
+
+      jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
+
+      jet.h_njet.SetDirectory(nullptr);
+      jet.h_njet.SetName("h_njet");
+      jet.h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
+      jet.h_njet.SetBins(20, -0.5, 19.5);
+    }
+
     Long64_t processed_events = 0;
     while (fReader.Next()) {
       ++processed_events;
@@ -518,14 +622,28 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
       if(isMuon && (std::abs(lMinus.Eta()) >= 2.4 || std::abs(lPlus.Eta()) >= 2.4))
         continue;
 
-       TLorentzVector Z = lMinus + lPlus;
-       h_mass_os.Fill(Z.M());   
-       h_Z_pt_ll.Fill(Z.Pt());
+      TLorentzVector Z = lMinus + lPlus;
+      h_mass_os.Fill(Z.M());
+      h_Z_pt_ll.Fill(Z.Pt());
+
+      h_lepton_pt.Fill(lMinus.Pt());
+      h_lepton_pt.Fill(lPlus.Pt());
+      h_lepton_eta.Fill(lMinus.Eta());
+      h_lepton_eta.Fill(lPlus.Eta());
+
+      // Jet multiplicity conditional on the selected dilepton event.
+      // Count all stored jets: no additional jet selection or cleaning.
+      for (auto& [r, jet] : jets) {
+        const int nref = **jet.nref;
+        if (nref < 0)
+          throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
+        jet.h_njet.Fill(nref);
+      }
     }
 
-    // Do not write partial efficiency histograms if a later file fails reader setup.
-    if (!isData && processed_events != total_events)
-      throw std::runtime_error("Incomplete inclusive MC event loop");
+    // Do not write partial histograms if a later file fails reader setup.
+    if (processed_events != total_events)
+      throw std::runtime_error("Incomplete inclusive event loop");
 
     const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
     TString outputName = Form(
@@ -536,11 +654,26 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         correction_label.c_str());
 
     TFile output(outputName, "RECREATE");
-  
-    if(isPbPb)
+    if (output.IsZombie())
+      throw std::runtime_error("Cannot create inclusive output file");
+
+    if (isPbPb) {
+      output.mkdir("Event")->cd();
       h_avg_rho.Write();
-    
+    }
+
+    output.mkdir("Z")->cd();
+    h_mass_os.Write();
+    h_Z_pt_ll.Write();
+
+    auto* leptonDir = output.mkdir("Leptons");
+    leptonDir->cd();
+    h_lepton_pt.Write();
+    h_lepton_eta.Write();
+
     if (!isData) {
+      auto* efficiencyDir = leptonDir->mkdir("Efficiency");
+      efficiencyDir->cd();
       h_total_eta.Write();
       h_total_pt.Write();
 
@@ -557,16 +690,28 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         h_effic_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Efficiency").c_str());
         h_effic_pt.Divide(&wp.h_pass_pt, &h_total_pt, 1., 1., "B");
 
-        //wp.h_pass_eta.Write();
-        //wp.h_pass_pt.Write();
+        // Group working points by ID/isolation family.
+        const char* family = name.find("MVAId") == 0 ? "MVAId" :
+                             name.find("MVAIso") == 0 ? "MVAIso" :
+                             name.find("CutId") == 0 ? "CutId" : "TightID";
+        auto* familyDir = efficiencyDir->GetDirectory(family);
+        if (!familyDir)
+          familyDir = efficiencyDir->mkdir(family);
+        familyDir->cd();
         h_effic_eta.Write();
         h_effic_pt.Write();
       }
     }
 
-    h_mass_os.Write();
-    h_Z_pt_ll.Write();
+    if (!jets.empty()) {
+      auto* jetDir = output.mkdir("Jets");
+      for (auto& [r, jet] : jets) {
+        jetDir->mkdir(Form("R0%d", r))->cd();
+        jet.h_njet.Write();
+      }
+    }
 
+    output.cd();
     output.Close();
 
     return;
