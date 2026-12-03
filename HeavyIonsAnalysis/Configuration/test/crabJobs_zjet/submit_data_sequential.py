@@ -62,8 +62,12 @@ def wait_for_completion(project, interval, previous=None):
             incomplete += 1
         else:
             for jobid, old in list(pending.items()):
-                if jobid in states and (states[jobid] != "failed"
-                                        or attempt_signature(result, jobid) != old):
+                if jobid not in states:
+                    continue
+                new = attempt_signature(result, jobid)
+                changed = any(value is not None and value != before
+                              for value, before in zip(new, old))
+                if states[jobid] != "failed" or changed:
                     del pending[jobid]
 
             # Do not interpret a stale terminal snapshot as the outcome of a retry.
