@@ -320,10 +320,8 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         available.emplace(r, treePath);
         if (tree->GetEntries() != leptons->GetEntries())
           throw std::runtime_error("Jet/lepton entry count mismatch for " + treePath + " in " + path);
-        for (const char* branch : {"nref", "jtpt", "jteta", "jtphi"}) {
-          if (!tree->GetBranch(branch))
-            throw std::runtime_error("Missing jet branch " + std::string(branch) + " in " + path);
-        }
+        if (!tree->GetBranch("nref"))
+          throw std::runtime_error("Missing nref branch for " + treePath + " in " + path);
       }
 
       if (!firstFile && available != inclusiveJetPaths)
@@ -535,9 +533,6 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
 
     struct JetCollection {
       std::unique_ptr<TTreeReaderValue<Int_t>> nref;
-      std::unique_ptr<TTreeReaderArray<Float_t>> pt;
-      std::unique_ptr<TTreeReaderArray<Float_t>> eta;
-      std::unique_ptr<TTreeReaderArray<Float_t>> phi;
       TH1D h_njet;
     };
 
@@ -548,9 +543,6 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
       const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
 
       jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
-      jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
-      jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
-      jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
 
       jet.h_njet.SetDirectory(nullptr);
       jet.h_njet.SetName("h_njet");
@@ -639,27 +631,13 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
       h_lepton_eta.Fill(lMinus.Eta());
       h_lepton_eta.Fill(lPlus.Eta());
 
-      // Inclusive reconstructed multiplicity, not the full recoil-jet selection.
-      // Use forest jtpt, with no additional analysis-level JEC/JER or jet ID.
+      // Jet multiplicity conditional on the selected dilepton event.
+      // Count all stored jets: no additional jet selection or cleaning.
       for (auto& [r, jet] : jets) {
-        const double radius = r / 10.;
         const int nref = **jet.nref;
-
-        if (nref < 0 || jet.pt->GetSize() != static_cast<size_t>(nref) ||
-            jet.eta->GetSize() != static_cast<size_t>(nref) ||
-            jet.phi->GetSize() != static_cast<size_t>(nref))
-          throw std::runtime_error("Inconsistent jet multiplicity for R0" + std::to_string(r));
-
-        int njets = 0;
-        for (int i = 0; i < nref; ++i) {
-          if ((*jet.pt)[i] < 30 || std::abs((*jet.eta)[i]) > 2.1)
-            continue;
-          if (getDeltaR((*jet.eta)[i], (*jet.phi)[i], lMinus.Eta(), lMinus.Phi()) < radius ||
-              getDeltaR((*jet.eta)[i], (*jet.phi)[i], lPlus.Eta(), lPlus.Phi()) < radius)
-            continue;
-          ++njets;
-        }
-        jet.h_njet.Fill(njets);
+        if (nref < 0)
+          throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
+        jet.h_njet.Fill(nref);
       }
     }
 
