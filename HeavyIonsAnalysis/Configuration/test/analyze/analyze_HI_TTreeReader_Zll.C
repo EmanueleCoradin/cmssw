@@ -33,6 +33,32 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string lepton = "muon",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false) {
+  // ============================================================
+  // Analysis configuration
+  // ============================================================
+
+  // Preliminary lepton selection
+  constexpr auto leptonPtMin = 20.0;
+  constexpr auto muonEtaMax = 2.4;
+
+  // Lepton masses [GeV]
+  constexpr auto muonMass = 0.1056583755;
+  constexpr auto electronMass = 0.00051099895;
+
+  // Jet collections (R x 10)
+  const std::vector<int> jetRadii = {2, 3, 4};
+
+  // Jet selection
+  constexpr auto jetPtMin = 30.0;
+  constexpr auto jetEtaMax = 2.1;
+  constexpr auto leptonJetDeltaRMin = 0.2;
+  const auto recoilDeltaPhiMin = 7.0 * TMath::Pi() / 8.0;
+
+  // Cumulative jet selection stages
+  const std::vector<std::string> jetStages = {
+      "Inclusive", "Kinematic", "LeptonCleaning", "Recoil"
+  };
+
   // Specialize for the chosen lepton
   const auto isMuon = lepton == "muon";
   const auto isElectron = lepton == "electron";
@@ -41,7 +67,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     std::cerr << "Invalid lepton channel: " << lepton << std::endl;
     return;
   }
-  const auto leptonMass = isMuon ? 0.1056583755 : 0.00051099895;      
+  const auto leptonMass = isMuon ? muonMass : electronMass;
 
   const TString collision_name = collision_type;
   const TString file_name = sample_name;
@@ -49,7 +75,6 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isPbPb = collision_name.Contains("PbPb");
 
   // Initialize the lepton chain and optional friend chains.
-  const std::vector<int> jetRadii = {2, 3, 4};
   std::map<int, std::string> inclusiveJetPaths;
   std::map<int, std::unique_ptr<TChain>> inclusiveJetTrees;
   TChain hiFJRhoAnalyzerFinerBins("hiFJRhoAnalyzerFinerBins");
@@ -446,11 +471,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     );
     
     // Filter out leptons which are not enough energetic
-    if(lMinus.Pt() <= 20 || lPlus.Pt() <= 20)
+    if (lMinus.Pt() <= leptonPtMin || lPlus.Pt() <= leptonPtMin)
       continue;
     
     // muon detector acceptance 
-    if(isMuon && (std::abs(lMinus.Eta()) >= 2.4 || std::abs(lPlus.Eta()) >= 2.4))
+    if (isMuon && (std::abs(lMinus.Eta()) >= muonEtaMax || std::abs(lPlus.Eta()) >= muonEtaMax))
       continue;
 
     TLorentzVector Z = lMinus + lPlus;
