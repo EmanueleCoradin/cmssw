@@ -34,19 +34,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false) {
   // Specialize for the chosen lepton
-  const bool isMuon = lepton == "muon";
-  const bool isElectron = lepton == "electron";
+  const auto isMuon = lepton == "muon";
+  const auto isElectron = lepton == "electron";
 
   if (!isMuon && !isElectron) {
     std::cerr << "Invalid lepton channel: " << lepton << std::endl;
     return;
   }
-  const double leptonMass = isMuon ? 0.1056583755 : 0.00051099895;      
+  const auto leptonMass = isMuon ? 0.1056583755 : 0.00051099895;      
 
   const TString collision_name = collision_type;
   const TString file_name = sample_name;
-  const bool isData = file_name.Contains("data");
-  const bool isPbPb = collision_name.Contains("PbPb");
+  const auto isData = file_name.Contains("data");
+  const auto isPbPb = collision_name.Contains("PbPb");
 
   // Initialize the lepton chain and optional friend chains.
   const std::vector<int> jetRadii = {2, 3, 4};
@@ -82,7 +82,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Discover the available R = 0.2, 0.3 and 0.4 jet collections.
   // Validate entry counts per file, since friend chains use entry alignment.
   // Accept a consistent subset of radii, including older lepton-only forests.
-  bool firstFile = true;
+  auto firstFile = true;
   for (const auto& path : matched_files) {
     TDirectory::TContext context;
     std::unique_ptr<TFile> file(TFile::Open(path.c_str(), "READ"));
@@ -99,7 +99,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
 
     std::map<int, std::string> available;
-    for (int r : jetRadii) {
+    for (auto r : jetRadii) {
       std::string treePath = Form(isPbPb ? "akCs%dPFJetAnalyzer/t" : "ak%dPFJetAnalyzer/t", r);
       auto* tree = file->Get<TTree>(treePath.c_str());
       // pp ak0 denotes original MiniAOD R=0.4 jets, not radius zero.
@@ -179,7 +179,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (!rho || rho->GetSize() == 0)
       return 0.0;
 
-    for (unsigned int i = 0; i < rho->GetSize(); ++i) {
+    for (auto i = 0u; i < rho->GetSize(); ++i) {
       if ((*rho)[i] > 0)
         sum_rho += (*rho)[i];
     }
@@ -252,19 +252,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (isMuon) {
       bookWP("TightID", "recoIDTight");
 
-      for (int wp : {80, 85, 90, 95}) {
+      for (auto wp : {80, 85, 90, 95}) {
         const std::string label = "MVAIsoWP" + std::to_string(wp);
         bookWP(label, "reco" + label);
       }
     } else {
-      for (int wp : {80, 85, 90, 95}) {
+      for (auto wp : {80, 85, 90, 95}) {
         const std::string id = "MVAIdWP" + std::to_string(wp);
         const std::string iso = "MVAIsoWP" + std::to_string(wp);
         bookWP(id, "ele" + id);
         bookWP(iso, "ele" + iso);
       }
 
-      for (int wp : {70, 80, 90, 95}) {
+      for (auto wp : {70, 80, 90, 95}) {
         const std::string label = "CutIdWP" + std::to_string(wp);
         bookWP(label, "ele" + label);
       }
@@ -399,7 +399,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
         for (auto& [name, wp] : workingPoints) {
           // Electron flags are integers: only positive values pass.
-          const bool passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
+          const auto passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
           if (passWP) {
             wp.h_pass_eta.Fill(recoEta[i]);
             wp.h_pass_pt.Fill(recoPt[i]);
@@ -411,9 +411,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (*nReco < 2) continue;
     
     // Look for the ll pair with highest pT
-    int iHighPtMinus = -1;
-    int iHighPtPlus = -1;
-    for (int i = 0; i < *nReco; ++i) {
+    auto iHighPtMinus = -1;
+    auto iHighPtPlus = -1;
+    for (auto i = 0; i < *nReco; ++i) {
       if(recoCharge[i] == -1){
         if(iHighPtMinus==-1 || recoPt[i] > recoPt[iHighPtMinus])
           iHighPtMinus = i; 
@@ -465,17 +465,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // Jet multiplicity conditional on the selected dilepton event.
     // Count all stored jets: no additional jet selection or cleaning.
     for (auto& [r, jet] : jets) {
-      const int nref = **jet.nref;
+      const auto nref = **jet.nref;
       if (nref < 0)
         throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
       jet.h_njet.Fill(nref);
 
       // Fill the hitrograms on jet distributions
       for (auto i = 0; i < nref; i++){
-        const double rawpt = (*jet.rawpt)[i];
-        const double pt    = (*jet.pt)[i];
-        const double eta   = (*jet.eta)[i];
-        const double phi   = (*jet.phi)[i];
+        const auto rawpt = (*jet.rawpt)[i];
+        const auto pt    = (*jet.pt)[i];
+        const auto eta   = (*jet.eta)[i];
+        const auto phi   = (*jet.phi)[i];
 
         jet.h_jet_rawpt.Fill(rawpt);
         jet.h_jet_pt.Fill(pt);
@@ -488,7 +488,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         jet.h_deltaR_Zj.Fill(Z.DeltaR(jetP4));
         jet.h_deltaPhi_Zj.Fill(std::abs(Z.DeltaPhi(jetP4)));
 
-        const double minDeltaR = std::min(
+        const auto minDeltaR = std::min(
             lMinus.DeltaR(jetP4),
             lPlus.DeltaR(jetP4));
 
@@ -496,7 +496,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
         // Effective forest-level JEC
         if (rawpt > 0) {
-          const double c_forest = pt / rawpt;
+          const auto c_forest = pt / rawpt;
 
           jet.h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
           jet.h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
