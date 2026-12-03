@@ -114,6 +114,7 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
 
   // --- Initialize TTrees ---
   const std::vector<int> jetRadii = {2, 3, 4};
+  std::map<int, std::string> inclusiveJetPaths;
   std::map<int, std::unique_ptr<TChain>> inclusiveJetTrees;
   TChain data("data"), EventTree("EventTree"), HiTree("HiTree"),
          skimanalysis("skimanalysis"), hltanalysis("hltanalysis"),
@@ -284,11 +285,11 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
   const char* leptonTree = isMuon ? "/muonAnalyzer/MuonTree" 
     : corrected_electrons ? "/ggHiNtuplizerCorrected/EventTree" : "/ggHiNtuplizer/EventTree";
 
-  // Inclusive PbPb forests can contain R = 0.2, 0.3 and 0.4 jet trees.
+  // Discover the available R = 0.2, 0.3 and 0.4 jet collections.
   // Validate entry counts per file, since friend chains use entry alignment.
-  // Keep older lepton-only forests usable, but reject mixed jet schemas.
-  if (inclusive && isPbPb) {
-    int sampleJetCollections = -1;
+  // Accept a consistent subset of radii, including older lepton-only forests.
+  if (inclusive) {
+    bool firstFile = true;
     for (const auto& path : matched_files) {
       TDirectory::TContext context;
       std::unique_ptr<TFile> file(TFile::Open(path.c_str(), "READ"));
@@ -296,48 +297,57 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         throw std::runtime_error("Cannot open intact input file: " + path);
 
       auto* leptons = file->Get<TTree>(leptonTree + 1);
-      auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
-      if (!leptons || !rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
-        throw std::runtime_error("Missing or misaligned lepton/rho trees in " + path);
+      if (!leptons)
+        throw std::runtime_error("Missing lepton tree in " + path);
+      if (isPbPb) {
+        auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
+        if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
+          throw std::runtime_error("Missing or misaligned rho tree in " + path);
+      }
 
-      int available = 0;
+      std::map<int, std::string> available;
       for (int r : jetRadii) {
-        auto* tree = file->Get<TTree>(Form("akCs%dPFJetAnalyzer/t", r));
+        std::string treePath = Form(isPbPb ? "akCs%dPFJetAnalyzer/t" : "ak%dPFJetAnalyzer/t", r);
+        auto* tree = file->Get<TTree>(treePath.c_str());
+        // pp ak0 denotes original MiniAOD R=0.4 jets, not radius zero.
+        // Prefer the explicit ak4 collection when both are available.
+        if (!tree && !isPbPb && r == 4) {
+          treePath = "ak0PFJetAnalyzer/t";
+          tree = file->Get<TTree>(treePath.c_str());
+        }
         if (!tree)
           continue;
-        ++available;
+        available.emplace(r, treePath);
         if (tree->GetEntries() != leptons->GetEntries())
-          throw std::runtime_error("Jet/lepton entry count mismatch in " + path);
+          throw std::runtime_error("Jet/lepton entry count mismatch for " + treePath + " in " + path);
         for (const char* branch : {"nref", "jtpt", "jteta", "jtphi"}) {
           if (!tree->GetBranch(branch))
             throw std::runtime_error("Missing jet branch " + std::string(branch) + " in " + path);
         }
       }
 
-      if (available != 0 && available != static_cast<int>(jetRadii.size()))
-        throw std::runtime_error("Incomplete set of jet radii in " + path);
-      if (sampleJetCollections != -1 && available != sampleJetCollections)
+      if (!firstFile && available != inclusiveJetPaths)
         throw std::runtime_error("Mixed jet schemas in inclusive sample: " + path);
-      sampleJetCollections = available;
+      inclusiveJetPaths = available;
+      firstFile = false;
     }
 
-    if (sampleJetCollections == static_cast<int>(jetRadii.size())) {
-      for (int r : jetRadii)
-        inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
-    } else {
-      std::cout << "No jet trees available: running lepton-only inclusive analysis" << std::endl;
+    for (const auto& [r, treePath] : inclusiveJetPaths) {
+      inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
+      std::cout << "Inclusive R = " << r / 10. << " jets: " << treePath << std::endl;
     }
+    if (inclusiveJetTrees.empty())
+      std::cout << "No jet trees available: running lepton-only inclusive analysis" << std::endl;
   }
 
   // --- Add files to chains ---
   for (size_t i = 0; i < matched_files.size(); i++) {
     if (inclusive){
       data.Add(TString(matched_files[i] + leptonTree));
-      if (isPbPb) {
+      if (isPbPb)
         hiFJRhoAnalyzerFinerBins.Add(TString(matched_files[i]) + "/hiFJRhoAnalyzerFinerBins/t");
-        for (auto& [r, tree] : inclusiveJetTrees)
-          tree->Add(TString(matched_files[i]) + Form("/akCs%dPFJetAnalyzer/t", r));
-      }
+      for (auto& [r, tree] : inclusiveJetTrees)
+        tree->Add(TString(matched_files[i] + "/" + inclusiveJetPaths.at(r)));
       continue;
     }
     if (isPbPb) data.Add(TString(matched_files[i]) + "/akCs2PFJetAnalyzer/t");
