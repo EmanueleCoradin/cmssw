@@ -55,8 +55,12 @@ def wait_for_completion(project, interval):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--first-prime", type=int, choices=range(4), default=0,
+                        help="First partition to process (default: 0)")
     parser.add_argument("--last-prime", type=int, choices=range(4), default=3,
                         help="Last partition to process (default: 3)")
+    if args.first_prime > args.last_prime:
+        parser.error("--first-prime must be <= --last-prime")
     parser.add_argument("--poll-seconds", type=int, default=600,
                         help="Polling interval in seconds (default: 600)")
     args = parser.parse_args()
@@ -67,7 +71,7 @@ def main():
     # Prevent overlapping instances of the sequential driver in this directory.
     with open(".crab_data_sequence.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for prime in range(args.last_prime + 1):
+        for prime in range(args.first_prime, args.last_prime + 1):
             project = Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v2_4parts_retry1".format(prime))
             if not project.exists():
                 env = dict(os.environ, HI_PHYSICS_RAW_PRIME=str(prime))
@@ -80,8 +84,4 @@ def main():
 
             wait_for_completion(project, args.poll_seconds)
 
-        print("All requested partitions completed successfully.", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+        print("All req
