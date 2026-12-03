@@ -84,4 +84,8 @@ def main():
 
             wait_for_completion(project, args.poll_seconds)
 
-        print("All req
+        print("All requested partitions completed successfully.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
