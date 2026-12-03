@@ -5,6 +5,7 @@
 // Currently produces unweighted inclusive dilepton and jet diagnostics.
 // The original full dimuon analysis is preserved in analyze_HI_TTreeReader_ZMM.C.
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -18,7 +19,9 @@
 #include "TDirectory.h"
 #include "TFile.h"
 #include "TH1D.h"
+#include "TH2D.h"
 #include "TLorentzVector.h"
+#include "TMath.h"
 #include "TString.h"
 #include "TTree.h"
 #include "TTreeReader.h"
@@ -110,8 +113,13 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       available.emplace(r, treePath);
       if (tree->GetEntries() != leptons->GetEntries())
         throw std::runtime_error("Jet/lepton entry count mismatch for " + treePath + " in " + path);
-      if (!tree->GetBranch("nref"))
-        throw std::runtime_error("Missing nref branch for " + treePath + " in " + path);
+      
+      for (const char* branch : {"nref", "rawpt", "jtpt", "jteta", "jtphi"}) {
+        if (!tree->GetBranch(branch))
+          throw std::runtime_error(
+              "Missing branch " + std::string(branch) +
+              " for " + treePath + " in " + path);
+      }
     }
 
     if (!firstFile && available != inclusiveJetPaths)
@@ -291,9 +299,26 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   h_lepton_pt.SetDirectory(nullptr);
   h_lepton_eta.SetDirectory(nullptr);
 
+  // Add here the fields you want to read from the forested data
   struct JetCollection {
     std::unique_ptr<TTreeReaderValue<Int_t>> nref;
+    std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Transverse momentum before PAT-level JEC
+    std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // Transverse momentum stored after PAT-level corrections
+    std::unique_ptr<TTreeReaderArray<Float_t>> eta;
+    std::unique_ptr<TTreeReaderArray<Float_t>> phi;
+
     TH1D h_njet;
+    TH1D h_jet_rawpt;
+    TH1D h_jet_pt;
+    TH1D h_jet_eta;
+
+    TH1D h_deltaR_Zj;
+    TH1D h_deltaPhi_Zj;
+    TH1D h_min_deltaR_lj;
+
+    TH2D h2_jet_jec_factor_vs_rawpt;
+    TH2D h2_jet_jec_factor_vs_eta;
+
   };
 
   std::map<int, JetCollection> jets;
@@ -302,12 +327,58 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     auto& jet = jets[r];
     const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
 
+    // Initialize the readers
     jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
+    jet.rawpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "rawpt").c_str());
+    jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
+    jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
+    jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
 
+    // Initialize histrograms
     jet.h_njet.SetDirectory(nullptr);
     jet.h_njet.SetName("h_njet");
     jet.h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
     jet.h_njet.SetBins(20, -0.5, 19.5);
+
+    jet.h_jet_rawpt.SetDirectory(nullptr);
+    jet.h_jet_rawpt.SetName("h_jet_rawpt");
+    jet.h_jet_rawpt.SetTitle(";Raw jet p_{T} [GeV];Jets");
+    jet.h_jet_rawpt.SetBins(100, 0, 300);
+
+    jet.h_jet_pt.SetDirectory(nullptr);
+    jet.h_jet_pt.SetName("h_jet_pt");
+    jet.h_jet_pt.SetTitle(";Jet p_{T} [GeV];Jets");
+    jet.h_jet_pt.SetBins(100, 0, 300);
+
+    jet.h_jet_eta.SetDirectory(nullptr);
+    jet.h_jet_eta.SetName("h_jet_eta");
+    jet.h_jet_eta.SetTitle(";Jet #eta;Jets");
+    jet.h_jet_eta.SetBins(50, -2.5, 2.5);
+
+    jet.h_deltaR_Zj.SetDirectory(nullptr);
+    jet.h_deltaR_Zj.SetName("h_deltaR_Zj");
+    jet.h_deltaR_Zj.SetTitle(";#Delta R_{Zj};Jets");
+    jet.h_deltaR_Zj.SetBins(60, 0, 6);
+
+    jet.h_deltaPhi_Zj.SetDirectory(nullptr);
+    jet.h_deltaPhi_Zj.SetName("h_deltaPhi_Zj");
+    jet.h_deltaPhi_Zj.SetTitle(";#Delta#phi_{Zj};Jets");
+    jet.h_deltaPhi_Zj.SetBins(64, 0, TMath::Pi());
+
+    jet.h_min_deltaR_lj.SetDirectory(nullptr);
+    jet.h_min_deltaR_lj.SetName("h_min_deltaR_lj");
+    jet.h_min_deltaR_lj.SetTitle(";min #Delta R_{lj};Jets");
+    jet.h_min_deltaR_lj.SetBins(60, 0, 6);
+
+    jet.h2_jet_jec_factor_vs_rawpt.SetDirectory(nullptr);
+    jet.h2_jet_jec_factor_vs_rawpt.SetName("h2_jet_jec_factor_vs_rawpt");
+    jet.h2_jet_jec_factor_vs_rawpt.SetTitle(";Raw jet p_{T} [GeV];C_{forest};Jets");
+    jet.h2_jet_jec_factor_vs_rawpt.SetBins(100, 0, 300, 200, 0, 3);
+
+    jet.h2_jet_jec_factor_vs_eta.SetDirectory(nullptr);
+    jet.h2_jet_jec_factor_vs_eta.SetName("h2_jet_jec_factor_vs_eta");
+    jet.h2_jet_jec_factor_vs_eta.SetTitle(";Jet #eta;C_{forest};Jets");
+    jet.h2_jet_jec_factor_vs_eta.SetBins(50, -2.5, 2.5, 200, 0, 3);
   }
 
   Long64_t processed_events = 0;
@@ -398,6 +469,39 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       if (nref < 0)
         throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
       jet.h_njet.Fill(nref);
+
+      // Fill the hitrograms on jet distributions
+      for (auto i = 0; i < nref; i++){
+        const double rawpt = (*jet.rawpt)[i];
+        const double pt    = (*jet.pt)[i];
+        const double eta   = (*jet.eta)[i];
+        const double phi   = (*jet.phi)[i];
+
+        jet.h_jet_rawpt.Fill(rawpt);
+        jet.h_jet_pt.Fill(pt);
+        jet.h_jet_eta.Fill(eta);
+
+        // Jet four-vector for angular calculations
+        TLorentzVector jetP4;
+        jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
+
+        jet.h_deltaR_Zj.Fill(Z.DeltaR(jetP4));
+        jet.h_deltaPhi_Zj.Fill(std::abs(Z.DeltaPhi(jetP4)));
+
+        const double minDeltaR = std::min(
+            lMinus.DeltaR(jetP4),
+            lPlus.DeltaR(jetP4));
+
+        jet.h_min_deltaR_lj.Fill(minDeltaR);
+
+        // Effective forest-level JEC
+        if (rawpt > 0) {
+          const double c_forest = pt / rawpt;
+
+          jet.h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
+          jet.h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
+        }
+      }
     }
   }
 
@@ -467,7 +571,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     auto* jetDir = output.mkdir("Jets");
     for (auto& [r, jet] : jets) {
       jetDir->mkdir(Form("R0%d", r))->cd();
+
       jet.h_njet.Write();
+
+      jet.h_jet_rawpt.Write();
+      jet.h_jet_pt.Write();
+      jet.h_jet_eta.Write();
+
+      jet.h_deltaR_Zj.Write();
+      jet.h_deltaPhi_Zj.Write();
+      jet.h_min_deltaR_lj.Write();
+
+      jet.h2_jet_jec_factor_vs_rawpt.Write();
+      jet.h2_jet_jec_factor_vs_eta.Write();
     }
   }
 
