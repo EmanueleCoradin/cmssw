@@ -8,7 +8,7 @@ config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_MC_leptons.py'
 config.JobType.numCores = 2
 config.JobType.maxMemoryMB = 5000
-config.JobType.maxJobRuntimeMin = 1200
+config.JobType.maxJobRuntimeMin = 500
 config.JobType.allowUndistributedCMSSW = True
 
 config.Data.inputDataset = '/DYto2L-2Jets_MLL-50_TuneCP5_5p36TeV_amcatnloFXFX-pythia8/HINPbPbSpring23MiniAOD-132X_mcRun3_2023_realistic_HI_v9-v3/MINIAODSIM'

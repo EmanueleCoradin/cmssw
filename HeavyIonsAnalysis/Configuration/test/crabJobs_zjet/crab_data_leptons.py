@@ -13,7 +13,7 @@ config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'
 config.JobType.numCores = 2
 config.JobType.maxMemoryMB = 2500 * 2
-config.JobType.maxJobRuntimeMin = 1200
+config.JobType.maxJobRuntimeMin = 500
 config.JobType.allowUndistributedCMSSW = True
 
 config.Data.inputDataset = f'/HIPhysicsRawPrime{prime}/HIRun2023A-PromptReco-v2/MINIAOD'
