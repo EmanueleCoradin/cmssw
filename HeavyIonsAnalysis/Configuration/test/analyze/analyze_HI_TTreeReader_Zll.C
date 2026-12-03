@@ -92,7 +92,8 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
                                 int weight_phase = 1, int systFlag = 0,
                                 int cent_min = 0, int cent_max = 30,
                                 double ptZ_min = 40.0, double ptZ_max = 9999.0, 
-                                std::string lepton="muon", std::string analysis_mode = "full", std::string input_file_list = "samples_root_files.txt") {
+                                std::string lepton="muon", std::string analysis_mode = "full", std::string input_file_list = "samples_root_files.txt",
+                                bool corrected_electrons = false) {
   // Specialize for the chosen lepton
   const bool isMuon = lepton == "muon";
   const bool isElectron = lepton == "electron";
@@ -278,7 +279,8 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     }
   }
 
-  const char* leptonTree = isMuon ? "/muonAnalyzer/MuonTree" : "/ggHiNtuplizer/EventTree";
+  const char* leptonTree = isMuon ? "/muonAnalyzer/MuonTree" 
+    : corrected_electrons ? "/ggHiNtuplizerCorrected/EventTree" : "/ggHiNtuplizer/EventTree";
 
   // --- Add files to chains ---
   for (size_t i = 0; i < matched_files.size(); i++) {
@@ -525,9 +527,13 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
     if (!isData && processed_events != total_events)
       throw std::runtime_error("Incomplete inclusive MC event loop");
 
+    const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
     TString outputName = Form(
-        "inclusive_%s_%s_%s.root",
-        collision_type, sample_name, lepton.c_str());
+        "inclusive_%s_%s_%s_%s.root",
+        collision_type, 
+        sample_name, 
+        lepton.c_str(),
+        correction_label.c_str());
 
     TFile output(outputName, "RECREATE");
   
@@ -551,8 +557,8 @@ void analyze_HI_TTreeReader_Zll(const char * collision_type = "PbPb23", const ch
         h_effic_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Efficiency").c_str());
         h_effic_pt.Divide(&wp.h_pass_pt, &h_total_pt, 1., 1., "B");
 
-        wp.h_pass_eta.Write();
-        wp.h_pass_pt.Write();
+        //wp.h_pass_eta.Write();
+        //wp.h_pass_pt.Write();
         h_effic_eta.Write();
         h_effic_pt.Write();
       }
