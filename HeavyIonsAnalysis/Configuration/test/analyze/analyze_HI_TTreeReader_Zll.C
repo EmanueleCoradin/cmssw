@@ -41,6 +41,15 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   constexpr auto leptonPtMin = 20.0;
   constexpr auto muonEtaMax = 2.4;
 
+  // Active lepton and dilepton diagnostic stages.
+  // Identification, isolation, Z mass and Z pT cuts will be added later.
+  const std::vector<std::string> leptonStages = {
+      "Inclusive", "Kinematic", "PairSelection"
+  };
+  const std::vector<std::string> zStages = {
+      "Inclusive", "LeptonSelection"
+  };
+
   // Lepton masses [GeV]
   constexpr auto muonMass = 0.1056583755;
   constexpr auto electronMass = 0.00051099895;
@@ -68,6 +77,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     return;
   }
   const auto leptonMass = isMuon ? muonMass : electronMass;
+
+  // Keep the existing preliminary lepton requirements for both diagnostics
+  // and the selected opposite-sign pair.
+  const auto passLeptonKinematics = [&](const TLorentzVector& p4) {
+    if (p4.Pt() <= leptonPtMin)
+      return false;
+    if (isMuon && std::abs(p4.Eta()) >= muonEtaMax)
+      return false;
+    return true;
+  };
 
   const TString collision_name = collision_type;
   const TString file_name = sample_name;
@@ -296,33 +315,102 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   }
 
-  TH1D h_mass_os(
-    "h_mass_os",
-    (";m_{" + pair_label + "} [GeV];Events").c_str(),
-    100, 0, 200
-  );
-
-  TH1D h_Z_pt_ll(
-    "h_Z_pt_ll",
-    (";p_{T}^{" + pair_label + "} [GeV];Events").c_str(),
-    30, 0, 300
-  );
-
-  TH1D h_lepton_pt(
-      ("h_lepton_pt_" + lepton_label).c_str(),
-      (";p_{T}^{" + lepton_name + "} [GeV];Entries").c_str(),
-      50, 0, 100);
-
-  TH1D h_lepton_eta(
-      ("h_lepton_eta_" + lepton_label).c_str(),
-      (";#eta^{" + lepton_name + "};Entries").c_str(),
-      50, -2.5, 2.5);
-
   h_avg_rho.SetDirectory(nullptr);
-  h_mass_os.SetDirectory(nullptr);
-  h_Z_pt_ll.SetDirectory(nullptr);
-  h_lepton_pt.SetDirectory(nullptr);
-  h_lepton_eta.SetDirectory(nullptr);
+
+  // Single-lepton distributions, independent of the Z candidate selection.
+  struct LeptonHistograms {
+    TH1D h_nlepton;
+    TH1D h_lepton_pt;
+    TH1D h_lepton_eta;
+    TH1D h_lepton_phi;
+
+    void book(const std::string& label, const std::string& name) {
+      h_nlepton.SetDirectory(nullptr);
+      h_nlepton.SetName("h_nlepton");
+      h_nlepton.SetTitle(";Number of leptons;Events");
+      h_nlepton.SetBins(20, -0.5, 19.5);
+
+      h_lepton_pt.SetDirectory(nullptr);
+      h_lepton_pt.SetName(("h_lepton_pt_" + label).c_str());
+      h_lepton_pt.SetTitle((";p_{T}^{" + name + "} [GeV];Entries").c_str());
+      h_lepton_pt.SetBins(50, 0, 100);
+
+      h_lepton_eta.SetDirectory(nullptr);
+      h_lepton_eta.SetName(("h_lepton_eta_" + label).c_str());
+      h_lepton_eta.SetTitle((";#eta^{" + name + "};Entries").c_str());
+      h_lepton_eta.SetBins(50, -2.5, 2.5);
+
+      h_lepton_phi.SetDirectory(nullptr);
+      h_lepton_phi.SetName(("h_lepton_phi_" + label).c_str());
+      h_lepton_phi.SetTitle((";#phi^{" + name + "};Entries").c_str());
+      h_lepton_phi.SetBins(64, -TMath::Pi(), TMath::Pi());
+    }
+
+    void fill(const TLorentzVector& p4) {
+      h_lepton_pt.Fill(p4.Pt());
+      h_lepton_eta.Fill(p4.Eta());
+      h_lepton_phi.Fill(p4.Phi());
+    }
+
+    void write() {
+      h_nlepton.Write();
+      h_lepton_pt.Write();
+      h_lepton_eta.Write();
+      h_lepton_phi.Write();
+    }
+  };
+
+  // Dilepton distributions at successive Z candidate selection stages.
+  struct ZHistograms {
+    TH1D h_mass_os;
+    TH1D h_Z_pt_ll;
+    TH1D h_Z_eta_ll;
+    TH1D h_Z_phi_ll;
+
+    void book(const std::string& label) {
+      h_mass_os.SetDirectory(nullptr);
+      h_mass_os.SetName("h_mass_os");
+      h_mass_os.SetTitle((";m_{" + label + "} [GeV];Events").c_str());
+      h_mass_os.SetBins(100, 0, 200);
+
+      h_Z_pt_ll.SetDirectory(nullptr);
+      h_Z_pt_ll.SetName("h_Z_pt_ll");
+      h_Z_pt_ll.SetTitle((";p_{T}^{" + label + "} [GeV];Events").c_str());
+      h_Z_pt_ll.SetBins(30, 0, 300);
+
+      h_Z_eta_ll.SetDirectory(nullptr);
+      h_Z_eta_ll.SetName("h_Z_eta_ll");
+      h_Z_eta_ll.SetTitle((";#eta^{" + label + "};Events").c_str());
+      h_Z_eta_ll.SetBins(100, -5, 5);
+
+      h_Z_phi_ll.SetDirectory(nullptr);
+      h_Z_phi_ll.SetName("h_Z_phi_ll");
+      h_Z_phi_ll.SetTitle((";#phi^{" + label + "};Events").c_str());
+      h_Z_phi_ll.SetBins(64, -TMath::Pi(), TMath::Pi());
+    }
+
+    void fill(const TLorentzVector& Z) {
+      h_mass_os.Fill(Z.M());
+      h_Z_pt_ll.Fill(Z.Pt());
+      h_Z_eta_ll.Fill(Z.Eta());
+      h_Z_phi_ll.Fill(Z.Phi());
+    }
+
+    void write() {
+      h_mass_os.Write();
+      h_Z_pt_ll.Write();
+      h_Z_eta_ll.Write();
+      h_Z_phi_ll.Write();
+    }
+  };
+
+  std::map<std::string, LeptonHistograms> leptonHistograms;
+  for (const auto& stage : leptonStages)
+    leptonHistograms[stage].book(lepton_label, lepton_name);
+
+  std::map<std::string, ZHistograms> zHistograms;
+  for (const auto& stage : zStages)
+    zHistograms[stage].book(pair_label);
 
   // Common histogram set, reused at each stage and for each radius.
   struct JetHistograms {
@@ -472,6 +560,22 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
     }
 
+    // Single-lepton diagnostics in every event, before OS pairing.
+    auto& inclusiveLeptons = leptonHistograms.at("Inclusive");
+    auto& kinematicLeptons = leptonHistograms.at("Kinematic");
+    auto nKinematicLeptons = 0;
+    for (auto i = 0; i < *nReco; ++i) {
+      TLorentzVector p4;
+      p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
+      inclusiveLeptons.fill(p4);
+      if (passLeptonKinematics(p4)) {
+        kinematicLeptons.fill(p4);
+        ++nKinematicLeptons;
+      }
+    }
+    inclusiveLeptons.h_nlepton.Fill(*nReco);
+    kinematicLeptons.h_nlepton.Fill(nKinematicLeptons);
+
     if (*nReco < 2) continue;
     
     // Look for the ll pair with highest pT
@@ -509,22 +613,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       leptonMass
     );
     
-    // Filter out leptons which are not enough energetic
-    if (lMinus.Pt() <= leptonPtMin || lPlus.Pt() <= leptonPtMin)
-      continue;
-    
-    // muon detector acceptance 
-    if (isMuon && (std::abs(lMinus.Eta()) >= muonEtaMax || std::abs(lPlus.Eta()) >= muonEtaMax))
+    // Keep the original highest-pT OS pair, without changing its selection.
+    const TLorentzVector Z = lMinus + lPlus;
+    zHistograms.at("Inclusive").fill(Z);
+
+    if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
       continue;
 
-    TLorentzVector Z = lMinus + lPlus;
-    h_mass_os.Fill(Z.M());
-    h_Z_pt_ll.Fill(Z.Pt());
+    zHistograms.at("LeptonSelection").fill(Z);
 
-    h_lepton_pt.Fill(lMinus.Pt());
-    h_lepton_pt.Fill(lPlus.Pt());
-    h_lepton_eta.Fill(lMinus.Eta());
-    h_lepton_eta.Fill(lPlus.Eta());
+    // Preserve the original selected-pair lepton distributions separately
+    // from the single-lepton diagnostic population.
+    auto& pairLeptons = leptonHistograms.at("PairSelection");
+    pairLeptons.fill(lMinus);
+    pairLeptons.fill(lPlus);
+    pairLeptons.h_nlepton.Fill(2);
 
     // Jet distributions conditional on the selected dilepton event.
     for (auto& [r, jet] : jets) {
@@ -608,14 +711,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     h_avg_rho.Write();
   }
 
-  output.mkdir("Z")->cd();
-  h_mass_os.Write();
-  h_Z_pt_ll.Write();
+  auto* zDir = output.mkdir("Z");
+  for (const auto& stage : zStages) {
+    zDir->mkdir(stage.c_str())->cd();
+    zHistograms.at(stage).write();
+  }
 
   auto* leptonDir = output.mkdir("Leptons");
-  leptonDir->cd();
-  h_lepton_pt.Write();
-  h_lepton_eta.Write();
+  for (const auto& stage : leptonStages) {
+    leptonDir->mkdir(stage.c_str())->cd();
+    leptonHistograms.at(stage).write();
+  }
 
   if (!isData) {
     auto* efficiencyDir = leptonDir->mkdir("Efficiency");
