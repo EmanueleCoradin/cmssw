@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Submit the PbPb data partitions sequentially, waiting for stage-out."""
+"""Process PbPb partitions sequentially, then retry failed jobs in a second pass."""
 
 import argparse
+from collections import Counter
 import fcntl
 import os
 from pathlib import Path
@@ -11,68 +12,112 @@ import time
 from CRABAPI.RawCommand import crabCommand
 
 
-def wait_for_completion(project, interval):
+def project_path(prime):
+    # Reuse the already submitted Prime0-3 tasks.
+    parts = 4 if prime < 4 else 32
+    return Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v2_{}parts_retry1".format(prime, parts))
+
+
+def job_snapshot(result):
+    """Return {job ID: state} only for a complete, consistent status report."""
+    if result.get("statusFailureMsg") or not result.get("jobList"):
+        return None
+    states = {str(jobid): state for state, jobid in result["jobList"]}
+    counts = {state: n for state, n in result.get("jobsPerStatus", {}).items() if n}
+    if (len(states) != len(result["jobList"])
+            or dict(Counter(states.values())) != counts
+            or not all(jobid.isdigit() for jobid in states)):
+        return None
+    return states
+
+
+def attempt_signature(result, jobid):
+    info = result.get("jobs", {}).get(jobid, {})
+    return info.get("Retries"), info.get("JobIds")
+
+
+def wait_for_completion(project, interval, previous=None):
+    """Wait for all jobs to terminate; return failed IDs and retry signatures.
+
+    After resubmission, require evidence of a new attempt for every requested
+    job before accepting another terminal status (the scheduler cache can lag).
+    """
     incomplete = 0
+    pending = dict(previous or {})
     while True:
         result = crabCommand("status", dir=str(project))
-        db = result.get("dbStatus", "")
-        dag = result.get("dagStatus", "")
-        status = result.get("status", "")
+        db = result.get("dbStatus") or ""
+        dag = result.get("dagStatus") or ""
+        status = result.get("status") or ""
         counts = result.get("jobsPerStatus", {})
         print("{}: server={}, scheduler={}, jobs={}".format(
             project.name, db, dag, counts), flush=True)
 
-        # A killed task can still have stale RUNNING scheduler information.
-        if (any("FAIL" in state or "KILL" in state
-                for state in (db, dag, status))
-                or counts.get("failed", 0) > 0):
-            raise RuntimeError("Task failed or was killed: {}".format(project))
+        if (result.get("commandStatus") == "FAILED"
+                or "FAIL" in db or any("KILL" in s for s in (db, dag, status))):
+            raise RuntimeError("Task/status failed or was killed: {}".format(project))
 
-        if result.get("commandStatus") == "FAILED":
-            raise RuntimeError("CRAB status query failed: {}".format(project))
-
-        # With LumiBased splitting, every job must be finished and the
-        # scheduler must report COMPLETED before another task is submitted.
-        if (db in ("SUBMITTED", "COMPLETED")
-                and dag == "COMPLETED"
-                and counts.get("finished", 0) > 0
-                and all(state == "finished" or count == 0
-                        for state, count in counts.items())
-                and not result.get("statusFailureMsg")):
-            return
-
-        # Allow a few incomplete polls during task bootstrap, but never
-        # advance the sequence based on missing information.
-        if not counts or result.get("statusFailureMsg"):
+        states = job_snapshot(result)
+        if states is None:
             incomplete += 1
-            if incomplete >= 3:
-                raise RuntimeError("Cannot verify task status: {}".format(project))
         else:
-            incomplete = 0
+            for jobid, old in list(pending.items()):
+                if jobid in states and (states[jobid] != "failed"
+                                        or attempt_signature(result, jobid) != old):
+                    del pending[jobid]
 
+            # Do not interpret a stale terminal snapshot as the outcome of a retry.
+            terminal = (db in ("SUBMITTED", "COMPLETED")
+                        and dag in ("COMPLETED", "FAILED")
+                        and all(s in ("finished", "failed") for s in states.values()))
+            if terminal and not pending:
+                failed = {j: attempt_signature(result, j)
+                          for j, state in states.items() if state == "failed"}
+                if not failed and dag != "COMPLETED":
+                    raise RuntimeError("Inconsistent terminal status: {}".format(project))
+                if failed and "finished" not in states.values():
+                    raise RuntimeError("No successful jobs; investigate before continuing: {}".format(project))
+                print("{}: failed job IDs: {}".format(
+                    project.name, ",".join(sorted(failed, key=int)) or "none"), flush=True)
+                return failed
+            incomplete = incomplete + 1 if terminal and pending else 0
+
+        if incomplete >= 6:
+            raise RuntimeError("Cannot verify current task/attempt status: {}".format(project))
         time.sleep(interval)
+
+
+def report_failures(failures):
+    print("Failed jobs by partition:", flush=True)
+    for prime, failed in failures.items():
+        print("  Prime{}: {}".format(prime, ",".join(sorted(failed, key=int)) or "none"), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--first-prime", type=int, choices=range(4), default=0,
+    parser.add_argument("--first-prime", type=int, choices=range(32), default=0,
                         help="First partition to process (default: 0)")
-    parser.add_argument("--last-prime", type=int, choices=range(4), default=3,
-                        help="Last partition to process (default: 3)")
-    if args.first_prime > args.last_prime:
-        parser.error("--first-prime must be <= --last-prime")
+    parser.add_argument("--last-prime", type=int, choices=range(32), default=31,
+                        help="Last partition to process (default: 31)")
     parser.add_argument("--poll-seconds", type=int, default=600,
                         help="Polling interval in seconds (default: 600)")
+    parser.add_argument("--retry-rounds", type=int, default=1,
+                        help="Deferred retry rounds per invocation (default: 1; 0 disables)")
     args = parser.parse_args()
+    if args.first_prime > args.last_prime:
+        parser.error("--first-prime must be <= --last-prime")
     if args.poll_seconds <= 0:
         parser.error("--poll-seconds must be positive")
+    if args.retry_rounds < 0:
+        parser.error("--retry-rounds must be nonnegative")
 
     os.chdir(str(Path(__file__).resolve().parent))
-    # Prevent overlapping instances of the sequential driver in this directory.
     with open(".crab_data_sequence.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        failures = {}
+        # First pass: drain each partition, without resubmitting individual failures.
         for prime in range(args.first_prime, args.last_prime + 1):
-            project = Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v2_4parts_retry1".format(prime))
+            project = project_path(prime)
             if not project.exists():
                 env = dict(os.environ, HI_PHYSICS_RAW_PRIME=str(prime))
                 subprocess.check_call(
@@ -82,8 +127,34 @@ def main():
             else:
                 print("Monitoring existing task {}".format(project), flush=True)
 
-            wait_for_completion(project, args.poll_seconds)
+            failures[prime] = wait_for_completion(project, args.poll_seconds)
 
+        report_failures(failures)
+
+        # Retry phase: recheck the live status, submit only still-failed IDs,
+        # and drain each retry task before starting the next one.
+        for round_number in range(1, args.retry_rounds + 1):
+            if not any(failures.values()):
+                break
+            print("Deferred retry round {}".format(round_number), flush=True)
+            for prime, failed in failures.items():
+                if not failed:
+                    continue
+                project = project_path(prime)
+                failed = wait_for_completion(project, args.poll_seconds)
+                if not failed:
+                    failures[prime] = {}
+                    continue
+                jobids = ",".join(sorted(failed, key=int))
+                print("Resubmitting Prime{} jobs {}".format(prime, jobids), flush=True)
+                result = crabCommand("resubmit", dir=str(project), jobids=jobids)
+                if result.get("commandStatus", result.get("status")) != "SUCCESS":
+                    raise RuntimeError("Resubmission not accepted: {}".format(project))
+                failures[prime] = wait_for_completion(project, args.poll_seconds, previous=failed)
+            report_failures(failures)
+
+        if any(failures.values()):
+            raise SystemExit("Some jobs remain failed; inspect the summary before restarting.")
         print("All requested partitions completed successfully.", flush=True)
 
 
