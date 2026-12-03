@@ -2,12 +2,14 @@ import os
 from CRABClient.UserUtilities import config
 config = config()
 
-# Submit one partition per task; the sequential driver staggers Prime0-3.
+# Submit one partition per task; the sequential driver staggers Prime0-31.
 prime = int(os.environ.get('HI_PHYSICS_RAW_PRIME', '0'))
-if prime not in range(4):
-    raise ValueError('HI_PHYSICS_RAW_PRIME must be between 0 and 3')
+if prime not in range(32):
+    raise ValueError('HI_PHYSICS_RAW_PRIME must be between 0 and 31')
 
-config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v2_4parts_retry1'
+# Preserve the existing Prime0-3 production namespace.
+parts = 4 if prime < 4 else 32
+config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v2_{parts}parts_retry1'
 
 config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'
