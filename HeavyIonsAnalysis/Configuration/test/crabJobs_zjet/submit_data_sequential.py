@@ -105,6 +105,9 @@ def wait_for_completion(project, interval, previous=None, transfer_tail_percent=
             if (previous is None and not terminal and db == "SUBMITTED"
                     and dag == "RUNNING"
                     and in_transfer_tail(states, transfer_tail_percent)):
+                if expected_jobs is not None and len(states) != expected_jobs:
+                    raise RuntimeError("Expected {} jobs, found {}: {}".format(
+                        expected_jobs, len(states), project))
                 transferring = sum(s == "transferring" for s in states.values())
                 print("{}: transfer tail ({}/{} jobs); releasing next partition.".format(
                     project.name, transferring, len(states)), flush=True)
