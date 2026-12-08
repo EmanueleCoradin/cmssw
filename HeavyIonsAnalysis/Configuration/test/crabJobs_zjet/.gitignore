@@ -12,3 +12,8 @@ __pycache__/
 
 # Sequential data submission lock
 .crab_data_sequence.lock
+
+# Full DY MC campaign manifest and lock
+.dy_mc_full_manifest.json
+.dy_mc_full_manifest.tmp
+.crab_dy_sequence.lock
