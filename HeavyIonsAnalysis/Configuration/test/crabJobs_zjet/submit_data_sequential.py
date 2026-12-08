@@ -47,7 +47,8 @@ def in_transfer_tail(states, percent):
             and set(counts) <= {"finished", "failed", "transferring"})
 
 
-def wait_for_completion(project, interval, previous=None, transfer_tail_percent=0):
+def wait_for_completion(project, interval, previous=None, transfer_tail_percent=0,
+                        expected_jobs=None):
     """Return failed IDs and retry signatures once all jobs terminate.
 
     In the first pass only, a positive transfer_tail_percent permits returning
@@ -89,6 +90,9 @@ def wait_for_completion(project, interval, previous=None, transfer_tail_percent=
                         and dag in ("COMPLETED", "FAILED")
                         and all(s in ("finished", "failed") for s in states.values()))
             if terminal and not pending:
+                if expected_jobs is not None and len(states) != expected_jobs:
+                    raise RuntimeError('Expected {} jobs, found {}: {}'.format(
+                        expected_jobs, len(states), project))
                 failed = {j: attempt_signature(result, j)
                           for j, state in states.items() if state == "failed"}
                 if not failed and dag != "COMPLETED":
