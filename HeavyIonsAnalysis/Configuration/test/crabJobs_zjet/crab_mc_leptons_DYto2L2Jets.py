@@ -1,7 +1,16 @@
+import json
+import os
+from pathlib import Path
+
 from CRABClient.UserUtilities import config
 config = config()
 
-config.General.requestName = 'PbPb23_MC_DYto2L2Jets_v2_full'
+# Require a partition; never submit the whole dataset as one task by accident.
+if 'DY_MC_MANIFEST' not in os.environ or 'DY_MC_PARTITION' not in os.environ:
+    raise RuntimeError('Use submit_mc_dy_sequential.py to submit this campaign')
+manifest = json.loads(Path(os.environ['DY_MC_MANIFEST']).read_text())
+part = int(os.environ['DY_MC_PARTITION'])
+config.General.requestName = 'PbPb23_MC_DYto2L2Jets_v2_full_part{:03d}'.format(part)
 
 config.JobType.pluginName = 'Analysis'
 # Name of the CMSSW configuration file
@@ -12,6 +21,15 @@ config.JobType.maxJobRuntimeMin = 500
 config.JobType.allowUndistributedCMSSW = True
 
 config.Data.inputDataset = '/DYto2L-2Jets_MLL-50_TuneCP5_5p36TeV_amcatnloFXFX-pythia8/HINPbPbSpring23MiniAOD-132X_mcRun3_2023_realistic_HI_v9-v3/MINIAODSIM'
+if manifest['dataset'] != config.Data.inputDataset:
+    raise ValueError('DY manifest dataset does not match the CRAB configuration')
+files = manifest['files']
+size = manifest['files_per_task']
+if size <= 0 or part < 0 or part * size >= len(files):
+    raise ValueError('Invalid DY partition')
+if len(files) != len(set(files)) or not all(f.startswith('/store/') and f.endswith('.root') for f in files):
+    raise ValueError('Invalid or duplicate LFNs in DY manifest')
+config.Data.userInputFiles = files[part * size:(part + 1) * size]
 config.Data.splitting = 'FileBased'
 config.Data.unitsPerJob = 1
 config.Data.totalUnits = -1
