@@ -115,6 +115,55 @@ class DYPartitionTest(unittest.TestCase):
                                   ("submit", 2), ("wait", 2),
                                   ("wait", 0), ("retry", 0), ("wait", 0)])
 
+    def test_transfer_tail_and_restart(self):
+        manifest = {"dataset": driver.DATASET, "files_per_task": 2,
+                    "files": self.files[:7]}
+        driver.MANIFEST.write_text(json.dumps(manifest))
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                events = []
+                if resume:
+                    # Simulate interruption immediately after submitting the successor.
+                    for part in (2, 3):
+                        driver.project_path(part).rmdir()
+                def submit(command, env):
+                    part = int(env["DY_MC_PARTITION"])
+                    events.append(("submit", part))
+                    driver.project_path(part).mkdir()
+
+                def wait(project, interval, **kwargs):
+                    part = int(project.name[-3:])
+                    tail = kwargs.get("transfer_tail_percent", 0)
+                    self.assertEqual(kwargs["expected_jobs"], [2, 2, 2, 1][part])
+                    events.append(("wait", part, tail))
+                    return None if tail and part < 3 else {}
+
+                with patch.object(driver, "__file__", str(Path.cwd() / "driver.py")), \
+                     patch.object(sys, "argv", ["driver"]), \
+                     patch.object(driver.subprocess, "check_call", side_effect=submit), \
+                     patch.object(driver, "wait_for_completion", side_effect=wait):
+                    driver.main()
+                expected = [("submit", 0), ("wait", 0, 10),
+                            ("submit", 1), ("wait", 0, 0), ("wait", 1, 10),
+                            ("submit", 2), ("wait", 1, 0), ("wait", 2, 10),
+                            ("submit", 3), ("wait", 2, 0), ("wait", 3, 0)]
+                if resume:
+                    expected = [e for e in expected if e not in
+                                (("submit", 0), ("submit", 1))]
+                self.assertEqual(events, expected)
+
+    def test_tail_release_requires_expected_job_count(self):
+        result = {"dbStatus": "SUBMITTED", "dagStatus": "RUNNING",
+                  "jobList": [("finished", str(i)) for i in range(1, 10)]
+                             + [("transferring", "10")],
+                  "jobsPerStatus": {"finished": 9, "transferring": 1}}
+        with patch("submit_data_sequential.crabCommand", return_value=result):
+            with self.assertRaises(RuntimeError):
+                driver.wait_for_completion(driver.project_path(0), 1,
+                                           transfer_tail_percent=10, expected_jobs=100)
+            self.assertIsNone(driver.wait_for_completion(
+                driver.project_path(0), 1, transfer_tail_percent=10, expected_jobs=10))
+
 
 if __name__ == "__main__":
     unittest.main()
