@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process the complete DY MC dataset in bounded, non-overlapping CRAB tasks."""
+"""Process the complete DY MC dataset in bounded CRAB tasks with overlapping transfer tails."""
 
 import argparse
 import fcntl
@@ -82,11 +82,17 @@ def main():
     parser.add_argument("--poll-seconds", type=int, default=600)
     parser.add_argument("--retry-rounds", type=int, default=1,
                         help="Deferred retry rounds per invocation (0 disables)")
+    parser.add_argument("--transfer-tail-percent", type=int, default=10,
+                        help="Maximum percentage of jobs still transferring before submitting the next partition "
+                             "(default: 10; 0 disables overlap)")
     args = parser.parse_args()
     if args.files_per_task is not None and args.files_per_task <= 0:
         parser.error("--files-per-task must be positive")
     if args.poll_seconds <= 0 or args.retry_rounds < 0:
         parser.error("--poll-seconds must be positive and --retry-rounds nonnegative")
+
+    if not 0 <= args.transfer_tail_percent <= 100:
+        parser.error("--transfer-tail-percent must be between 0 and 100")
 
     os.chdir(str(Path(__file__).resolve().parent))
     with open(".crab_dy_sequence.lock", "a") as lock:
@@ -103,7 +109,8 @@ def main():
             return
 
         failures = {}
-        # Strictly sequential: wait for all transfers before submitting the next task.
+        # First pass: overlap at most two partitions, without resubmitting failures.
+        draining_part = None
         for part, size in enumerate(sizes):
             project = project_path(part)
             if not project.exists():
@@ -118,8 +125,22 @@ def main():
                     raise RuntimeError("Missing CRAB project: {}".format(project))
             else:
                 print("Monitoring existing task {}".format(project), flush=True)
-            failures[part] = wait_for_completion(
-                project, args.poll_seconds, expected_jobs=size)
+            # Finish draining the predecessor before allowing another submission.
+            if draining_part is not None:
+                failures[draining_part] = wait_for_completion(
+                    project_path(draining_part), args.poll_seconds,
+                    expected_jobs=sizes[draining_part])
+                draining_part = None
+
+            tail_percent = (args.transfer_tail_percent
+                            if part < len(sizes) - 1 else 0)
+            failed = wait_for_completion(
+                project, args.poll_seconds, transfer_tail_percent=tail_percent,
+                expected_jobs=size)
+            if failed is None:
+                draining_part = part
+            else:
+                failures[part] = failed
 
         report_failures(failures)
         for round_number in range(1, args.retry_rounds + 1):
