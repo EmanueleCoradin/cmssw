@@ -1,7 +1,7 @@
 from CRABClient.UserUtilities import config
 config = config()
 
-config.General.requestName = 'PbPb23_MC_DYto2L2Jets_v2_test0'
+config.General.requestName = 'PbPb23_MC_DYto2L2Jets_v2_full'
 
 config.JobType.pluginName = 'Analysis'
 # Name of the CMSSW configuration file
@@ -14,7 +14,7 @@ config.JobType.allowUndistributedCMSSW = True
 config.Data.inputDataset = '/DYto2L-2Jets_MLL-50_TuneCP5_5p36TeV_amcatnloFXFX-pythia8/HINPbPbSpring23MiniAOD-132X_mcRun3_2023_realistic_HI_v9-v3/MINIAODSIM'
 config.Data.splitting = 'FileBased'
 config.Data.unitsPerJob = 1
-config.Data.totalUnits = 194
+config.Data.totalUnits = -1
 config.Data.publication = False
 config.Data.inputDBS = 'global'
 # This string is used to construct the output dataset name
