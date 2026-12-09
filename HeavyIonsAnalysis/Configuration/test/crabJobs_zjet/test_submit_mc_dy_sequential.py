@@ -152,6 +152,49 @@ class DYPartitionTest(unittest.TestCase):
                                 (("submit", 0), ("submit", 1))]
                 self.assertEqual(events, expected)
 
+    def test_selected_partition_range(self):
+        manifest = {"dataset": driver.DATASET, "files_per_task": 2,
+                    "files": self.files[:12]}
+        driver.MANIFEST.write_text(json.dumps(manifest))
+        driver.project_path(0).mkdir()
+        driver.project_path(1).mkdir()
+        events = []
+        failed = {"1": (0, None)}
+
+        def submit(command, env):
+            part = int(env["DY_MC_PARTITION"])
+            events.append(("submit", part))
+            driver.project_path(part).mkdir()
+
+        def wait(project, interval, **kwargs):
+            part = int(project.name[-3:])
+            tail = kwargs.get("transfer_tail_percent", 0)
+            events.append(("wait", part, tail))
+            self.assertEqual(kwargs["expected_jobs"], 2)
+            if part == 2 and tail:
+                return None
+            if part == 2 and not kwargs.get("previous"):
+                return failed
+            return {}
+
+        def retry(command, **kwargs):
+            self.assertEqual(command, "resubmit")
+            self.assertEqual(kwargs["dir"], str(driver.project_path(2)))
+            self.assertEqual(kwargs["jobids"], "1")
+            events.append(("retry", 2))
+            return {"commandStatus": "SUCCESS"}
+
+        with patch.object(driver, "__file__", str(Path.cwd() / "driver.py")), \
+             patch.object(sys, "argv", ["driver", "--first-part", "2", "--last-part", "3"]), \
+             patch.object(driver.subprocess, "check_call", side_effect=submit), \
+             patch.object(driver, "wait_for_completion", side_effect=wait), \
+             patch.object(driver, "crabCommand", side_effect=retry):
+            driver.main()
+        self.assertEqual(events, [("submit", 2), ("wait", 2, 10),
+                                  ("submit", 3), ("wait", 2, 0), ("wait", 3, 0),
+                                  ("wait", 2, 0), ("retry", 2), ("wait", 2, 0)])
+        self.assertFalse(driver.project_path(4).exists())
+
     def test_tail_release_requires_expected_job_count(self):
         result = {"dbStatus": "SUBMITTED", "dagStatus": "RUNNING",
                   "jobList": [("finished", str(i)) for i in range(1, 10)]
