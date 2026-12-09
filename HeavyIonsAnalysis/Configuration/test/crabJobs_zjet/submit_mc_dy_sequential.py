@@ -79,6 +79,10 @@ def main():
                         help="Maximum input files per task (default: 100 for a new campaign)")
     parser.add_argument("--prepare-only", action="store_true",
                         help="Save or inspect the partition manifest without submitting jobs")
+    parser.add_argument("--first-part", type=int, default=0,
+                        help="First partition index, inclusive (default: 0)")
+    parser.add_argument("--last-part", type=int,
+                        help="Last partition index, inclusive (default: final partition)")
     parser.add_argument("--poll-seconds", type=int, default=600)
     parser.add_argument("--retry-rounds", type=int, default=1,
                         help="Deferred retry rounds per invocation (0 disables)")
@@ -86,6 +90,8 @@ def main():
                         help="Maximum percentage of jobs still running or transferring before submitting the next partition "
                              "(default: 10; 0 disables overlap)")
     args = parser.parse_args()
+    if args.first_part < 0 or (args.last_part is not None and args.last_part < args.first_part):
+        parser.error("Require 0 <= first-part <= last-part")
     if args.files_per_task is not None and args.files_per_task <= 0:
         parser.error("--files-per-task must be positive")
     if args.poll_seconds <= 0 or args.retry_rounds < 0:
@@ -101,6 +107,9 @@ def main():
             raise RuntimeError("Unpartitioned full-production task already exists; investigate overlap")
         manifest = load_or_create_manifest(args.files_per_task)
         sizes = partition_sizes(manifest)
+        last_part = len(sizes) - 1 if args.last_part is None else args.last_part
+        if not 0 <= args.first_part <= last_part < len(sizes):
+            parser.error("Partition range must lie within 0..{}".format(len(sizes) - 1))
         print("{} input files across {} tasks (up to {} files per task)".format(
             len(manifest["files"]), len(sizes), manifest["files_per_task"]), flush=True)
         for part, size in enumerate(sizes):
@@ -108,10 +117,13 @@ def main():
         if args.prepare_only:
             return
 
+        print("Processing partitions {:03d} through {:03d} (inclusive)".format(
+            args.first_part, last_part), flush=True)
         failures = {}
         # First pass: overlap at most two partitions, without resubmitting failures.
         draining_part = None
-        for part, size in enumerate(sizes):
+        for part in range(args.first_part, last_part + 1):
+            size = sizes[part]
             project = project_path(part)
             if not project.exists():
                 # Do not silently recreate missing projects in the middle of a campaign.
@@ -133,7 +145,7 @@ def main():
                 draining_part = None
 
             tail_percent = (args.transfer_tail_percent
-                            if part < len(sizes) - 1 else 0)
+                            if part < last_part else 0)
             failed = wait_for_completion(
                 project, args.poll_seconds, transfer_tail_percent=tail_percent,
                 expected_jobs=size)
@@ -167,7 +179,7 @@ def main():
 
         if any(failures.values()):
             raise SystemExit("Some jobs remain failed; inspect the summary before restarting.")
-        print("All DY MC partitions completed successfully.", flush=True)
+        print("All requested DY MC partitions completed successfully.", flush=True)
 
 
 if __name__ == "__main__":
