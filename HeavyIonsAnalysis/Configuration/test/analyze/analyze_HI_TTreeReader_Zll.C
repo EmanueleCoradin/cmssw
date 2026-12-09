@@ -34,7 +34,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false) {
   // ============================================================
-  // Analysis configuration
+  // 1. Analysis configuration
   // ============================================================
 
   // Preliminary lepton selection
@@ -47,7 +47,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       "Inclusive", "Kinematic", "PairSelection"
   };
   const std::vector<std::string> zStages = {
-      "Inclusive", "LeptonSelection"
+      "Inclusive", "LeptonSelection", "JetSelection"
   };
 
   // Lepton masses [GeV]
@@ -67,6 +67,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const std::vector<std::string> jetStages = {
       "Inclusive", "Kinematic", "LeptonCleaning", "Recoil"
   };
+
+  // ============================================================
+  // 2. Channel and sample configuration
+  // ============================================================
 
   // Specialize for the chosen lepton
   const auto isMuon = lepton == "muon";
@@ -92,6 +96,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const TString file_name = sample_name;
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
+
+  // ============================================================
+  // 3. Input files and tree initialization
+  // ============================================================
 
   // Initialize the lepton chain and optional friend chains.
   std::map<int, std::string> inclusiveJetPaths;
@@ -123,6 +131,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const char* leptonTree = isMuon ? "/muonAnalyzer/MuonTree" 
     : corrected_electrons ? "/ggHiNtuplizerCorrected/EventTree" : "/ggHiNtuplizer/EventTree";
 
+  // ------------------------------------------------------------
+  // Input validation and jet collection discovery
+  // ------------------------------------------------------------
   // Discover the available R = 0.2, 0.3 and 0.4 jet collections.
   // Validate entry counts per file, since friend chains use entry alignment.
   // Accept a consistent subset of radii, including older lepton-only forests.
@@ -179,6 +190,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (inclusiveJetTrees.empty())
     std::cout << "No jet trees available: running lepton-only inclusive analysis" << std::endl;
 
+  // ------------------------------------------------------------
+  // Chain population and friend-tree alignment
+  // ------------------------------------------------------------
   // Add the same ordered list of files to each chain.
   for (const auto& path : matched_files) {
     data.Add(TString(path + leptonTree));
@@ -207,6 +221,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (!isData && total_events > 0 && (data.LoadTree(0) < 0 || !data.GetTree()))
     throw std::runtime_error("Cannot load the first lepton tree");
 
+  // ============================================================
+  // 4. Branch readers and event-level helpers
+  // ============================================================
+
   // Initialize Reader AFTER touching the Chain
   TTreeReader fReader(&data);
 
@@ -231,6 +249,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     return sum_rho / rho->GetSize();
   };
 
+  // ============================================================
+  // 5. Histogram and working-point initialization
+  // ============================================================
+
   const std::string lepton_label = isMuon ? "mumu" : "ee";
   const std::string lepton_name = isMuon ? "#mu" : "e";
   const std::string pair_label = lepton_name + lepton_name;
@@ -248,12 +270,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
  
 
+  // ------------------------------------------------------------
+  // Event-level distributions
+  // ------------------------------------------------------------
   TH1D h_avg_rho(
     "h_avg_rho",
     ";<#rho> [GeV];Entries",
     50, 0, 400
   );
 
+  // ------------------------------------------------------------
+  // Lepton working-point diagnostics (MC)
+  // ------------------------------------------------------------
   TH1D h_total_eta(
       ("h_total_eta_" + lepton_label).c_str(),
       (";#eta^{" + lepton_name + "};Leptons").c_str(),
@@ -317,6 +345,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   h_avg_rho.SetDirectory(nullptr);
 
+  // ------------------------------------------------------------
+  // Lepton histogram set
+  // ------------------------------------------------------------
   // Single-lepton distributions, independent of the Z candidate selection.
   struct LeptonHistograms {
     TH1D h_nlepton;
@@ -360,6 +391,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   };
 
+  // ------------------------------------------------------------
+  // Z candidate histogram set
+  // ------------------------------------------------------------
   // Dilepton distributions at successive Z candidate selection stages.
   struct ZHistograms {
     TH1D h_mass_os;
@@ -404,6 +438,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   };
 
+  // ------------------------------------------------------------
+  // Book lepton and Z selection stages
+  // ------------------------------------------------------------
   std::map<std::string, LeptonHistograms> leptonHistograms;
   for (const auto& stage : leptonStages)
     leptonHistograms[stage].book(lepton_label, lepton_name);
@@ -412,6 +449,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   for (const auto& stage : zStages)
     zHistograms[stage].book(pair_label);
 
+  // ------------------------------------------------------------
+  // Jet histogram set
+  // ------------------------------------------------------------
   // Common histogram set, reused at each stage and for each radius.
   struct JetHistograms {
     TH1D h_njet;
@@ -504,6 +544,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   };
 
+  // ------------------------------------------------------------
+  // Jet readers and per-radius histogram booking
+  // ------------------------------------------------------------
   // One set of branch readers per radius, with independent histograms per stage.
   struct JetCollection {
     std::unique_ptr<TTreeReaderValue<Int_t>> nref;
@@ -513,6 +556,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     std::unique_ptr<TTreeReaderArray<Float_t>> phi;
 
     std::map<std::string, JetHistograms> histograms;
+    ZHistograms zAfterRecoil;
   };
 
   std::map<int, JetCollection> jets;
@@ -531,12 +575,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // Book identical distributions for each cumulative selection stage.
     for (const auto& stage : jetStages)
       jet.histograms[stage].book(r);
+
+    jet.zAfterRecoil.book(pair_label);
   }
+
+  // ============================================================
+  // 6. Event loop
+  // ============================================================
 
   Long64_t processed_events = 0;
   while (fReader.Next()) {
     ++processed_events;
 
+    // ------------------------------------------------------------
+    // Lepton working-point diagnostics (MC)
+    // ------------------------------------------------------------
     // WP passing fractions conditional on reconstruction, before pair selection.
     if (!isData) {
       for (auto& [name, wp] : workingPoints) {
@@ -560,6 +613,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
     }
 
+    // ------------------------------------------------------------
+    // Inclusive and kinematic single-lepton distributions
+    // ------------------------------------------------------------
     // Single-lepton diagnostics in every event, before OS pairing.
     auto& inclusiveLeptons = leptonHistograms.at("Inclusive");
     auto& kinematicLeptons = leptonHistograms.at("Kinematic");
@@ -576,6 +632,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     inclusiveLeptons.h_nlepton.Fill(*nReco);
     kinematicLeptons.h_nlepton.Fill(nKinematicLeptons);
 
+    // ------------------------------------------------------------
+    // Opposite-sign dilepton reconstruction
+    // ------------------------------------------------------------
     if (*nReco < 2) continue;
     
     // Look for the ll pair with highest pT
@@ -595,6 +654,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if(iHighPtMinus==-1 || iHighPtPlus==-1)
       continue;
     
+    // ------------------------------------------------------------
+    // Event-level rho after OS pairing
+    // ------------------------------------------------------------
     if(rho)
       h_avg_rho.Fill(computeAvgRho(rho.get()));
 
@@ -613,6 +675,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       leptonMass
     );
     
+    // ------------------------------------------------------------
+    // Z candidate selection and selected-pair distributions
+    // ------------------------------------------------------------
     // Keep the original highest-pT OS pair, without changing its selection.
     const TLorentzVector Z = lMinus + lPlus;
     zHistograms.at("Inclusive").fill(Z);
@@ -629,6 +694,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     pairLeptons.fill(lPlus);
     pairLeptons.h_nlepton.Fill(2);
 
+    // ------------------------------------------------------------
+    // Jet selection and Z + recoil jet distributions
+    // ------------------------------------------------------------
     // Jet distributions conditional on the selected dilepton event.
     for (auto& [r, jet] : jets) {
       const auto nref = **jet.nref;
@@ -687,8 +755,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       kinematic.h_njet.Fill(nKinematic);
       cleaned.h_njet.Fill(nCleaned);
       recoil.h_njet.Fill(nRecoil);
+      if (nRecoil > 0)
+        jet.zAfterRecoil.fill(Z);
     }
   }
+
+  // ============================================================
+  // 7. Event-loop validation and ROOT output
+  // ============================================================
 
   // Do not write partial histograms if a later file fails reader setup.
   if (processed_events != total_events)
@@ -706,23 +780,42 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (output.IsZombie())
     throw std::runtime_error("Cannot create inclusive output file");
 
+  // ------------------------------------------------------------
+  // Event-level output
+  // ------------------------------------------------------------
   if (isPbPb) {
     output.mkdir("Event")->cd();
     h_avg_rho.Write();
   }
 
+  // ------------------------------------------------------------
+  // Z candidate output
+  // ------------------------------------------------------------
   auto* zDir = output.mkdir("Z");
   for (const auto& stage : zStages) {
     zDir->mkdir(stage.c_str())->cd();
-    zHistograms.at(stage).write();
+    if (stage=="JetSelection" && !jets.empty()){
+      for (auto& [r, jet] : jets) {
+        zDir->mkdir(Form("R0%d", r))->cd();
+        jet.zAfterRecoil.write();
+      }
+    }
+    else
+      zHistograms.at(stage).write();
   }
 
+  // ------------------------------------------------------------
+  // Lepton output
+  // ------------------------------------------------------------
   auto* leptonDir = output.mkdir("Leptons");
   for (const auto& stage : leptonStages) {
     leptonDir->mkdir(stage.c_str())->cd();
     leptonHistograms.at(stage).write();
   }
 
+  // ------------------------------------------------------------
+  // Working-point passing fractions (MC)
+  // ------------------------------------------------------------
   if (!isData) {
     auto* efficiencyDir = leptonDir->mkdir("Efficiency");
     efficiencyDir->cd();
@@ -755,6 +848,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   }
 
+  // ------------------------------------------------------------
+  // Jet output by radius and selection stage
+  // ------------------------------------------------------------
   if (!jets.empty()) {
     auto* jetDir = output.mkdir("Jets");
     for (auto& [r, jet] : jets) {
