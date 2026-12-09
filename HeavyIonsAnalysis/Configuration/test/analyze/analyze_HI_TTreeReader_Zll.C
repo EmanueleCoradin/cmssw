@@ -28,11 +28,230 @@
 #include "TTreeReaderArray.h"
 #include "TTreeReaderValue.h"
 
+// ============================================================
+// Analysis data structures
+// ============================================================
+
+namespace zll {
+
+// Lepton working-point reader and diagnostic histograms.
+struct WorkingPoint {
+  std::unique_ptr<TTreeReaderArray<bool>> muon;
+  std::unique_ptr<TTreeReaderArray<int>> electron;
+  TH1D h_pass_eta;
+  TH1D h_pass_pt;
+};
+
+// ------------------------------------------------------------
+// Lepton histogram set
+// ------------------------------------------------------------
+// Single-lepton distributions, independent of the Z candidate selection.
+struct LeptonHistograms {
+  TH1D h_nlepton;
+  TH1D h_lepton_pt;
+  TH1D h_lepton_eta;
+  TH1D h_lepton_phi;
+
+  void book(const std::string& label, const std::string& name) {
+    h_nlepton.SetDirectory(nullptr);
+    h_nlepton.SetName("h_nlepton");
+    h_nlepton.SetTitle(";Number of leptons;Events");
+    h_nlepton.SetBins(20, -0.5, 19.5);
+
+    h_lepton_pt.SetDirectory(nullptr);
+    h_lepton_pt.SetName(("h_lepton_pt_" + label).c_str());
+    h_lepton_pt.SetTitle((";p_{T}^{" + name + "} [GeV];Entries").c_str());
+    h_lepton_pt.SetBins(50, 0, 100);
+
+    h_lepton_eta.SetDirectory(nullptr);
+    h_lepton_eta.SetName(("h_lepton_eta_" + label).c_str());
+    h_lepton_eta.SetTitle((";#eta^{" + name + "};Entries").c_str());
+    h_lepton_eta.SetBins(50, -2.5, 2.5);
+
+    h_lepton_phi.SetDirectory(nullptr);
+    h_lepton_phi.SetName(("h_lepton_phi_" + label).c_str());
+    h_lepton_phi.SetTitle((";#phi^{" + name + "};Entries").c_str());
+    h_lepton_phi.SetBins(64, -TMath::Pi(), TMath::Pi());
+  }
+
+  void fill(const TLorentzVector& p4) {
+    h_lepton_pt.Fill(p4.Pt());
+    h_lepton_eta.Fill(p4.Eta());
+    h_lepton_phi.Fill(p4.Phi());
+  }
+
+  void write() {
+    h_nlepton.Write();
+    h_lepton_pt.Write();
+    h_lepton_eta.Write();
+    h_lepton_phi.Write();
+  }
+};
+
+// ------------------------------------------------------------
+// Z candidate histogram set
+// ------------------------------------------------------------
+// Dilepton distributions at successive Z candidate selection stages.
+struct ZHistograms {
+  TH1D h_mass_os;
+  TH1D h_Z_pt_ll;
+  TH1D h_Z_eta_ll;
+  TH1D h_Z_phi_ll;
+
+  void book(const std::string& label) {
+    h_mass_os.SetDirectory(nullptr);
+    h_mass_os.SetName("h_mass_os");
+    h_mass_os.SetTitle((";m_{" + label + "} [GeV];Events").c_str());
+    h_mass_os.SetBins(100, 0, 200);
+
+    h_Z_pt_ll.SetDirectory(nullptr);
+    h_Z_pt_ll.SetName("h_Z_pt_ll");
+    h_Z_pt_ll.SetTitle((";p_{T}^{" + label + "} [GeV];Events").c_str());
+    h_Z_pt_ll.SetBins(30, 0, 300);
+
+    h_Z_eta_ll.SetDirectory(nullptr);
+    h_Z_eta_ll.SetName("h_Z_eta_ll");
+    h_Z_eta_ll.SetTitle((";#eta^{" + label + "};Events").c_str());
+    h_Z_eta_ll.SetBins(100, -5, 5);
+
+    h_Z_phi_ll.SetDirectory(nullptr);
+    h_Z_phi_ll.SetName("h_Z_phi_ll");
+    h_Z_phi_ll.SetTitle((";#phi^{" + label + "};Events").c_str());
+    h_Z_phi_ll.SetBins(64, -TMath::Pi(), TMath::Pi());
+  }
+
+  void fill(const TLorentzVector& Z) {
+    h_mass_os.Fill(Z.M());
+    h_Z_pt_ll.Fill(Z.Pt());
+    h_Z_eta_ll.Fill(Z.Eta());
+    h_Z_phi_ll.Fill(Z.Phi());
+  }
+
+  void write() {
+    h_mass_os.Write();
+    h_Z_pt_ll.Write();
+    h_Z_eta_ll.Write();
+    h_Z_phi_ll.Write();
+  }
+};
+
+// ------------------------------------------------------------
+// Jet histogram set
+// ------------------------------------------------------------
+// Common histogram set, reused at each stage and for each radius.
+struct JetHistograms {
+  TH1D h_njet;
+  TH1D h_jet_rawpt;
+  TH1D h_jet_pt;
+  TH1D h_jet_eta;
+
+  TH1D h_deltaR_Zj;
+  TH1D h_deltaPhi_Zj;
+  TH1D h_min_deltaR_lj;
+
+  TH2D h2_jet_jec_factor_vs_rawpt;
+  TH2D h2_jet_jec_factor_vs_eta;
+
+  void book(int r) {
+    h_njet.SetDirectory(nullptr);
+    h_njet.SetName("h_njet");
+    h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
+    h_njet.SetBins(20, -0.5, 19.5);
+
+    h_jet_rawpt.SetDirectory(nullptr);
+    h_jet_rawpt.SetName("h_jet_rawpt");
+    h_jet_rawpt.SetTitle(";Raw jet p_{T} [GeV];Jets");
+    h_jet_rawpt.SetBins(100, 0, 300);
+
+    h_jet_pt.SetDirectory(nullptr);
+    h_jet_pt.SetName("h_jet_pt");
+    h_jet_pt.SetTitle(";Jet p_{T} [GeV];Jets");
+    h_jet_pt.SetBins(100, 0, 300);
+
+    h_jet_eta.SetDirectory(nullptr);
+    h_jet_eta.SetName("h_jet_eta");
+    h_jet_eta.SetTitle(";Jet #eta;Jets");
+    h_jet_eta.SetBins(50, -2.5, 2.5);
+
+    h_deltaR_Zj.SetDirectory(nullptr);
+    h_deltaR_Zj.SetName("h_deltaR_Zj");
+    h_deltaR_Zj.SetTitle(";#Delta R_{Zj};Jets");
+    h_deltaR_Zj.SetBins(60, 0, 6);
+
+    h_deltaPhi_Zj.SetDirectory(nullptr);
+    h_deltaPhi_Zj.SetName("h_deltaPhi_Zj");
+    h_deltaPhi_Zj.SetTitle(";#Delta#phi_{Zj};Jets");
+    h_deltaPhi_Zj.SetBins(64, 0, TMath::Pi());
+
+    h_min_deltaR_lj.SetDirectory(nullptr);
+    h_min_deltaR_lj.SetName("h_min_deltaR_lj");
+    h_min_deltaR_lj.SetTitle(";min #Delta R_{lj};Jets");
+    h_min_deltaR_lj.SetBins(60, 0, 6);
+
+    h2_jet_jec_factor_vs_rawpt.SetDirectory(nullptr);
+    h2_jet_jec_factor_vs_rawpt.SetName("h2_jet_jec_factor_vs_rawpt");
+    h2_jet_jec_factor_vs_rawpt.SetTitle(";Raw jet p_{T} [GeV];C_{forest};Jets");
+    h2_jet_jec_factor_vs_rawpt.SetBins(100, 0, 300, 200, 0, 3);
+
+    h2_jet_jec_factor_vs_eta.SetDirectory(nullptr);
+    h2_jet_jec_factor_vs_eta.SetName("h2_jet_jec_factor_vs_eta");
+    h2_jet_jec_factor_vs_eta.SetTitle(";Jet #eta;C_{forest};Jets");
+    h2_jet_jec_factor_vs_eta.SetBins(50, -2.5, 2.5, 200, 0, 3);
+  }
+
+  // Fill one entry per jet. Multiplicity is filled once per event.
+  void fill(float rawpt, float pt, float eta, double deltaR_Zj,
+            double deltaPhi_Zj, double minDeltaR) {
+    h_jet_rawpt.Fill(rawpt);
+    h_jet_pt.Fill(pt);
+    h_jet_eta.Fill(eta);
+    h_deltaR_Zj.Fill(deltaR_Zj);
+    h_deltaPhi_Zj.Fill(deltaPhi_Zj);
+    h_min_deltaR_lj.Fill(minDeltaR);
+
+    // Effective forest-level JEC (pt is the stored PAT momentum).
+    if (rawpt > 0) {
+      const auto c_forest = pt / rawpt;
+      h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
+      h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
+    }
+  }
+
+  void write() {
+    h_njet.Write();
+    h_jet_rawpt.Write();
+    h_jet_pt.Write();
+    h_jet_eta.Write();
+    h_deltaR_Zj.Write();
+    h_deltaPhi_Zj.Write();
+    h_min_deltaR_lj.Write();
+    h2_jet_jec_factor_vs_rawpt.Write();
+    h2_jet_jec_factor_vs_eta.Write();
+  }
+};
+
+// One set of branch readers per radius, with independent histograms per stage.
+struct JetCollection {
+  std::unique_ptr<TTreeReaderValue<Int_t>> nref;
+  std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Before PAT-level JEC
+  std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
+  std::unique_ptr<TTreeReaderArray<Float_t>> eta;
+  std::unique_ptr<TTreeReaderArray<Float_t>> phi;
+
+  std::map<std::string, JetHistograms> histograms;
+  ZHistograms zAfterRecoil;
+};
+
+
+}  // namespace zll
+
 void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 const char* sample_name = "data",
                                 std::string lepton = "muon",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false) {
+  using namespace zll;
+
   // ============================================================
   // 1. Analysis configuration
   // ============================================================
@@ -259,29 +478,84 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
     return sum_rho / rho->GetSize();
   };
+  // ------------------------------------------------------------
+  // PbPb event readers
+  // ------------------------------------------------------------
+  std::unique_ptr<TTreeReaderArray<double>> rho;
+  std::unique_ptr<TTreeReaderValue<Int_t>> centrality_bin;
+  if (isPbPb){
+    rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
+    centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
+  }
+
+  // ------------------------------------------------------------
+  // Lepton working-point readers (MC)
+  // ------------------------------------------------------------
+  std::map<std::string, WorkingPoint> workingPoints;
+
+  // Initialize readers only for the working-point branches present in the input forest.
+  // The files in a chain are expected to have the same schema.
+  auto initWPReader = [&](const std::string& name, const std::string& branch) {
+    if (!data.GetTree()->GetBranch(branch.c_str())) {
+      std::cout << "Skipping unavailable WP: " << branch << std::endl;
+      return;
+    }
+
+    auto& wp = workingPoints[name];
+    if (isMuon)
+      wp.muon = std::make_unique<TTreeReaderArray<bool>>(fReader, branch.c_str());
+    else
+      wp.electron = std::make_unique<TTreeReaderArray<int>>(fReader, branch.c_str());
+  };
+
+  if (!isData && total_events > 0) {
+    if (isMuon) {
+      initWPReader("TightID", "recoIDTight");
+
+      for (auto wp : {80, 85, 90, 95}) {
+        const std::string label = "MVAIsoWP" + std::to_string(wp);
+        initWPReader(label, "reco" + label);
+      }
+    } else {
+      for (auto wp : {80, 85, 90, 95}) {
+        const std::string id = "MVAIdWP" + std::to_string(wp);
+        const std::string iso = "MVAIsoWP" + std::to_string(wp);
+        initWPReader(id, "ele" + id);
+        initWPReader(iso, "ele" + iso);
+      }
+
+      for (auto wp : {70, 80, 90, 95}) {
+        const std::string label = "CutIdWP" + std::to_string(wp);
+        initWPReader(label, "ele" + label);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Jet readers by radius
+  // ------------------------------------------------------------
+  std::map<int, JetCollection> jets;
+
+  for (const auto& [r, tree] : inclusiveJetTrees) {
+    auto& jet = jets[r];
+    const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
+
+    // Initialize the readers
+    jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
+    jet.rawpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "rawpt").c_str());
+    jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
+    jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
+    jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
+
+  }
 
   // ============================================================
-  // 5. Histogram and working-point initialization
+  // 5. Histogram initialization
   // ============================================================
 
   const std::string lepton_label = isMuon ? "mumu" : "ee";
   const std::string lepton_name = isMuon ? "#mu" : "e";
   const std::string pair_label = lepton_name + lepton_name;
-  std::unique_ptr<TTreeReaderArray<double>> rho;
-  std::unique_ptr<TTreeReaderValue<Int_t>> centrality_bin;
-  struct WorkingPoint {
-    std::unique_ptr<TTreeReaderArray<bool>> muon;
-    std::unique_ptr<TTreeReaderArray<int>> electron;
-    TH1D h_pass_eta;
-    TH1D h_pass_pt;
-  };
-
-  std::map<std::string, WorkingPoint> workingPoints;
-
-  if (isPbPb){
-    rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
-    centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
-  }
 
   // ------------------------------------------------------------
   // Event-level distributions
@@ -297,6 +571,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     ";centrality;Events",
     200,0,100
   );
+  h_avg_rho.SetDirectory(nullptr);
+  h_centrality.SetDirectory(nullptr);
 
   // ------------------------------------------------------------
   // Lepton working-point diagnostics (MC)
@@ -314,20 +590,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   h_total_eta.SetDirectory(nullptr);
   h_total_pt.SetDirectory(nullptr);
 
-  // Book only the working-point branches present in the input forest.
-  // The files in a chain are expected to have the same schema.
-  auto bookWP = [&](const std::string& name, const std::string& branch) {
-    if (!data.GetTree()->GetBranch(branch.c_str())) {
-      std::cout << "Skipping unavailable WP: " << branch << std::endl;
-      return;
-    }
-
-    auto& wp = workingPoints[name];
-    if (isMuon)
-      wp.muon = std::make_unique<TTreeReaderArray<bool>>(fReader, branch.c_str());
-    else
-      wp.electron = std::make_unique<TTreeReaderArray<int>>(fReader, branch.c_str());
-
+  for (auto& [name, wp] : workingPoints) {
     wp.h_pass_eta.SetDirectory(nullptr);
     wp.h_pass_eta.SetName(("h_pass_" + name + "_eta_" + lepton_label).c_str());
     wp.h_pass_eta.SetTitle((";#eta^{" + lepton_name + "};Passing leptons").c_str());
@@ -337,126 +600,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     wp.h_pass_pt.SetName(("h_pass_" + name + "_pt_" + lepton_label).c_str());
     wp.h_pass_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Passing leptons").c_str());
     wp.h_pass_pt.SetBins(50, 0, 100);
-  };
-
-  if (!isData && total_events > 0) {
-    if (isMuon) {
-      bookWP("TightID", "recoIDTight");
-
-      for (auto wp : {80, 85, 90, 95}) {
-        const std::string label = "MVAIsoWP" + std::to_string(wp);
-        bookWP(label, "reco" + label);
-      }
-    } else {
-      for (auto wp : {80, 85, 90, 95}) {
-        const std::string id = "MVAIdWP" + std::to_string(wp);
-        const std::string iso = "MVAIsoWP" + std::to_string(wp);
-        bookWP(id, "ele" + id);
-        bookWP(iso, "ele" + iso);
-      }
-
-      for (auto wp : {70, 80, 90, 95}) {
-        const std::string label = "CutIdWP" + std::to_string(wp);
-        bookWP(label, "ele" + label);
-      }
-    }
   }
-
-  h_avg_rho.SetDirectory(nullptr);
-  h_centrality.SetDirectory(nullptr);
-
-  // ------------------------------------------------------------
-  // Lepton histogram set
-  // ------------------------------------------------------------
-  // Single-lepton distributions, independent of the Z candidate selection.
-  struct LeptonHistograms {
-    TH1D h_nlepton;
-    TH1D h_lepton_pt;
-    TH1D h_lepton_eta;
-    TH1D h_lepton_phi;
-
-    void book(const std::string& label, const std::string& name) {
-      h_nlepton.SetDirectory(nullptr);
-      h_nlepton.SetName("h_nlepton");
-      h_nlepton.SetTitle(";Number of leptons;Events");
-      h_nlepton.SetBins(20, -0.5, 19.5);
-
-      h_lepton_pt.SetDirectory(nullptr);
-      h_lepton_pt.SetName(("h_lepton_pt_" + label).c_str());
-      h_lepton_pt.SetTitle((";p_{T}^{" + name + "} [GeV];Entries").c_str());
-      h_lepton_pt.SetBins(50, 0, 100);
-
-      h_lepton_eta.SetDirectory(nullptr);
-      h_lepton_eta.SetName(("h_lepton_eta_" + label).c_str());
-      h_lepton_eta.SetTitle((";#eta^{" + name + "};Entries").c_str());
-      h_lepton_eta.SetBins(50, -2.5, 2.5);
-
-      h_lepton_phi.SetDirectory(nullptr);
-      h_lepton_phi.SetName(("h_lepton_phi_" + label).c_str());
-      h_lepton_phi.SetTitle((";#phi^{" + name + "};Entries").c_str());
-      h_lepton_phi.SetBins(64, -TMath::Pi(), TMath::Pi());
-    }
-
-    void fill(const TLorentzVector& p4) {
-      h_lepton_pt.Fill(p4.Pt());
-      h_lepton_eta.Fill(p4.Eta());
-      h_lepton_phi.Fill(p4.Phi());
-    }
-
-    void write() {
-      h_nlepton.Write();
-      h_lepton_pt.Write();
-      h_lepton_eta.Write();
-      h_lepton_phi.Write();
-    }
-  };
-
-  // ------------------------------------------------------------
-  // Z candidate histogram set
-  // ------------------------------------------------------------
-  // Dilepton distributions at successive Z candidate selection stages.
-  struct ZHistograms {
-    TH1D h_mass_os;
-    TH1D h_Z_pt_ll;
-    TH1D h_Z_eta_ll;
-    TH1D h_Z_phi_ll;
-
-    void book(const std::string& label) {
-      h_mass_os.SetDirectory(nullptr);
-      h_mass_os.SetName("h_mass_os");
-      h_mass_os.SetTitle((";m_{" + label + "} [GeV];Events").c_str());
-      h_mass_os.SetBins(100, 0, 200);
-
-      h_Z_pt_ll.SetDirectory(nullptr);
-      h_Z_pt_ll.SetName("h_Z_pt_ll");
-      h_Z_pt_ll.SetTitle((";p_{T}^{" + label + "} [GeV];Events").c_str());
-      h_Z_pt_ll.SetBins(30, 0, 300);
-
-      h_Z_eta_ll.SetDirectory(nullptr);
-      h_Z_eta_ll.SetName("h_Z_eta_ll");
-      h_Z_eta_ll.SetTitle((";#eta^{" + label + "};Events").c_str());
-      h_Z_eta_ll.SetBins(100, -5, 5);
-
-      h_Z_phi_ll.SetDirectory(nullptr);
-      h_Z_phi_ll.SetName("h_Z_phi_ll");
-      h_Z_phi_ll.SetTitle((";#phi^{" + label + "};Events").c_str());
-      h_Z_phi_ll.SetBins(64, -TMath::Pi(), TMath::Pi());
-    }
-
-    void fill(const TLorentzVector& Z) {
-      h_mass_os.Fill(Z.M());
-      h_Z_pt_ll.Fill(Z.Pt());
-      h_Z_eta_ll.Fill(Z.Eta());
-      h_Z_phi_ll.Fill(Z.Phi());
-    }
-
-    void write() {
-      h_mass_os.Write();
-      h_Z_pt_ll.Write();
-      h_Z_eta_ll.Write();
-      h_Z_phi_ll.Write();
-    }
-  };
 
   // ------------------------------------------------------------
   // Book lepton and Z selection stages
@@ -470,128 +614,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     zHistograms[stage].book(pair_label);
 
   // ------------------------------------------------------------
-  // Jet histogram set
+  // Jet histograms by radius and selection stage
   // ------------------------------------------------------------
-  // Common histogram set, reused at each stage and for each radius.
-  struct JetHistograms {
-    TH1D h_njet;
-    TH1D h_jet_rawpt;
-    TH1D h_jet_pt;
-    TH1D h_jet_eta;
-
-    TH1D h_deltaR_Zj;
-    TH1D h_deltaPhi_Zj;
-    TH1D h_min_deltaR_lj;
-
-    TH2D h2_jet_jec_factor_vs_rawpt;
-    TH2D h2_jet_jec_factor_vs_eta;
-
-    void book(int r) {
-      h_njet.SetDirectory(nullptr);
-      h_njet.SetName("h_njet");
-      h_njet.SetTitle(Form("R = %.1f;Number of jets;Events", r / 10.));
-      h_njet.SetBins(20, -0.5, 19.5);
-
-      h_jet_rawpt.SetDirectory(nullptr);
-      h_jet_rawpt.SetName("h_jet_rawpt");
-      h_jet_rawpt.SetTitle(";Raw jet p_{T} [GeV];Jets");
-      h_jet_rawpt.SetBins(100, 0, 300);
-
-      h_jet_pt.SetDirectory(nullptr);
-      h_jet_pt.SetName("h_jet_pt");
-      h_jet_pt.SetTitle(";Jet p_{T} [GeV];Jets");
-      h_jet_pt.SetBins(100, 0, 300);
-
-      h_jet_eta.SetDirectory(nullptr);
-      h_jet_eta.SetName("h_jet_eta");
-      h_jet_eta.SetTitle(";Jet #eta;Jets");
-      h_jet_eta.SetBins(50, -2.5, 2.5);
-
-      h_deltaR_Zj.SetDirectory(nullptr);
-      h_deltaR_Zj.SetName("h_deltaR_Zj");
-      h_deltaR_Zj.SetTitle(";#Delta R_{Zj};Jets");
-      h_deltaR_Zj.SetBins(60, 0, 6);
-
-      h_deltaPhi_Zj.SetDirectory(nullptr);
-      h_deltaPhi_Zj.SetName("h_deltaPhi_Zj");
-      h_deltaPhi_Zj.SetTitle(";#Delta#phi_{Zj};Jets");
-      h_deltaPhi_Zj.SetBins(64, 0, TMath::Pi());
-
-      h_min_deltaR_lj.SetDirectory(nullptr);
-      h_min_deltaR_lj.SetName("h_min_deltaR_lj");
-      h_min_deltaR_lj.SetTitle(";min #Delta R_{lj};Jets");
-      h_min_deltaR_lj.SetBins(60, 0, 6);
-
-      h2_jet_jec_factor_vs_rawpt.SetDirectory(nullptr);
-      h2_jet_jec_factor_vs_rawpt.SetName("h2_jet_jec_factor_vs_rawpt");
-      h2_jet_jec_factor_vs_rawpt.SetTitle(";Raw jet p_{T} [GeV];C_{forest};Jets");
-      h2_jet_jec_factor_vs_rawpt.SetBins(100, 0, 300, 200, 0, 3);
-
-      h2_jet_jec_factor_vs_eta.SetDirectory(nullptr);
-      h2_jet_jec_factor_vs_eta.SetName("h2_jet_jec_factor_vs_eta");
-      h2_jet_jec_factor_vs_eta.SetTitle(";Jet #eta;C_{forest};Jets");
-      h2_jet_jec_factor_vs_eta.SetBins(50, -2.5, 2.5, 200, 0, 3);
-    }
-
-    // Fill one entry per jet. Multiplicity is filled once per event.
-    void fill(float rawpt, float pt, float eta, double deltaR_Zj,
-              double deltaPhi_Zj, double minDeltaR) {
-      h_jet_rawpt.Fill(rawpt);
-      h_jet_pt.Fill(pt);
-      h_jet_eta.Fill(eta);
-      h_deltaR_Zj.Fill(deltaR_Zj);
-      h_deltaPhi_Zj.Fill(deltaPhi_Zj);
-      h_min_deltaR_lj.Fill(minDeltaR);
-
-      // Effective forest-level JEC (pt is the stored PAT momentum).
-      if (rawpt > 0) {
-        const auto c_forest = pt / rawpt;
-        h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
-        h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
-      }
-    }
-
-    void write() {
-      h_njet.Write();
-      h_jet_rawpt.Write();
-      h_jet_pt.Write();
-      h_jet_eta.Write();
-      h_deltaR_Zj.Write();
-      h_deltaPhi_Zj.Write();
-      h_min_deltaR_lj.Write();
-      h2_jet_jec_factor_vs_rawpt.Write();
-      h2_jet_jec_factor_vs_eta.Write();
-    }
-  };
-
-  // ------------------------------------------------------------
-  // Jet readers and per-radius histogram booking
-  // ------------------------------------------------------------
-  // One set of branch readers per radius, with independent histograms per stage.
-  struct JetCollection {
-    std::unique_ptr<TTreeReaderValue<Int_t>> nref;
-    std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Before PAT-level JEC
-    std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
-    std::unique_ptr<TTreeReaderArray<Float_t>> eta;
-    std::unique_ptr<TTreeReaderArray<Float_t>> phi;
-
-    std::map<std::string, JetHistograms> histograms;
-    ZHistograms zAfterRecoil;
-  };
-
-  std::map<int, JetCollection> jets;
-
-  for (const auto& [r, tree] : inclusiveJetTrees) {
-    auto& jet = jets[r];
-    const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
-
-    // Initialize the readers
-    jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
-    jet.rawpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "rawpt").c_str());
-    jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
-    jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
-    jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
-
+  for (auto& [r, jet] : jets) {
     // Book identical distributions for each cumulative selection stage.
     for (const auto& stage : jetStages)
       jet.histograms[stage].book(r);
