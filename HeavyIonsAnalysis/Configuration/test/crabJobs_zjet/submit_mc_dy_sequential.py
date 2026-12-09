@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process the complete DY MC dataset in bounded CRAB tasks with overlapping transfer tails."""
+"""Process the complete DY MC dataset in bounded CRAB tasks with overlapping job tails."""
 
 import argparse
 import fcntl
@@ -83,7 +83,7 @@ def main():
     parser.add_argument("--retry-rounds", type=int, default=1,
                         help="Deferred retry rounds per invocation (0 disables)")
     parser.add_argument("--transfer-tail-percent", type=int, default=10,
-                        help="Maximum percentage of jobs still transferring before submitting the next partition "
+                        help="Maximum percentage of jobs still running or transferring before submitting the next partition "
                              "(default: 10; 0 disables overlap)")
     args = parser.parse_args()
     if args.files_per_task is not None and args.files_per_task <= 0:
