@@ -154,8 +154,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
       if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
         throw std::runtime_error("Missing or misaligned rho tree in " + path);
-      if (!hiTree)
-        throw std::runtime_error("Missing hi tree in " + path);
+      if (!hiTree || leptons->GetEntries() != hiTree->GetEntries())
+        throw std::runtime_error("Missing or misaligned hi tree in " + path);
     }
 
     std::map<int, std::string> available;
@@ -203,7 +203,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     data.Add(TString(path + leptonTree));
     if (isPbPb){
       hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t");
-      HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree")
+      HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
     }
     for (auto& [r, tree] : inclusiveJetTrees)
       tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
@@ -211,7 +211,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   if (isPbPb){
     data.AddFriend(&hiFJRhoAnalyzerFinerBins);
-    data.AddFriend(&HiTree);
+    data.AddFriend(&HiTree, "HiTree");
   }
   for (auto& [r, tree] : inclusiveJetTrees)
     data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
@@ -221,7 +221,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   if (isPbPb && hiFJRhoAnalyzerFinerBins.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/rho chain entry count mismatch");
-  for (auto& [r, tree] : inclusiveJetTrees) {
+  if (isPbPb && HiTree.GetEntries() != total_events)
+    throw std::runtime_error("Inclusive lepton/hi chain entry count mismatch");
+    for (auto& [r, tree] : inclusiveJetTrees) {
     if (tree->GetEntries() != total_events)
       throw std::runtime_error("Inclusive jet/lepton chain entry count mismatch for R0" + std::to_string(r));
   }
@@ -258,10 +260,6 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     return sum_rho / rho->GetSize();
   };
 
-  auto computeCentrality = [](TTreeReaderArray<int>* centrality_bin) {
-    return centrality_bin/2.0;
-  }
-
   // ============================================================
   // 5. Histogram and working-point initialization
   // ============================================================
@@ -297,7 +295,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TH1D h_centrality(
     "h_centrality",
     ";centrality;Events",
-    100,0,100
+    200,0,100
   );
 
   // ------------------------------------------------------------
@@ -682,7 +680,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if(rho)
       h_avg_rho.Fill(computeAvgRho(rho.get()));
     if(centrality_bin)
-      h_centrality.Fill(computeCentrality(centrality_bin.get()));
+      h_centrality.Fill(**centrality_bin / 2.0);
 
     TLorentzVector lMinus, lPlus;
 
