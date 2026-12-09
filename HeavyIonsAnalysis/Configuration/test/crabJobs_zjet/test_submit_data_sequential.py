@@ -31,6 +31,34 @@ def snapshot(dag, states, retries=0, db="SUBMITTED"):
 
 
 class SchedulerTest(unittest.TestCase):
+    def test_active_tail_threshold(self):
+        for running, transferring, failed, idle, expected in (
+                (2, 0, 2, 0, True),
+                (5, 5, 2, 0, True),
+                (0, 10, 0, 0, True),
+                (11, 0, 0, 0, False),
+                (5, 6, 0, 0, False),
+                (0, 0, 2, 0, False),
+                (2, 0, 0, 1, False)):
+            with self.subTest(running=running, transferring=transferring,
+                              failed=failed, idle=idle):
+                jobs = (["running"] * running + ["transferring"] * transferring
+                        + ["failed"] * failed + ["idle"] * idle)
+                jobs += ["finished"] * (100 - len(jobs))
+                states = {str(i): state for i, state in enumerate(jobs, 1)}
+                self.assertEqual(driver.in_transfer_tail(states, 10), expected)
+                self.assertFalse(driver.in_transfer_tail(states, 0))
+
+    def test_running_tail_releases_next_partition(self):
+        states = {str(i): "finished" for i in range(1, 97)}
+        states.update({"97": "running", "98": "running",
+                       "99": "failed", "100": "failed"})
+        with patch.object(driver, "crabCommand",
+                          return_value=snapshot("RUNNING", states)) as query:
+            self.assertIsNone(driver.wait_for_completion(
+                Path("task"), 1, transfer_tail_percent=10, expected_jobs=100))
+        query.assert_called_once()
+
     def test_waits_until_transfers_drain(self):
         active = snapshot("RUNNING", {"1": "failed", "2": "transferring"})
         terminal = snapshot("FAILED", {"1": "failed", "2": "finished"})
