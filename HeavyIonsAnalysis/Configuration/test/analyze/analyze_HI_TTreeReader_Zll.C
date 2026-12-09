@@ -13,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "TChain.h"
@@ -34,13 +35,17 @@
 
 namespace zll {
 
-// Lepton working-point reader and diagnostic histograms.
+// Lepton working-point reader.
 struct WorkingPoint {
   std::unique_ptr<TTreeReaderArray<bool>> muon;
   std::unique_ptr<TTreeReaderArray<int>> electron;
+};
+
+// Lepton working-point diagnostic histograms.
+struct WorkingPointHistograms{
   TH1D h_pass_eta;
   TH1D h_pass_pt;
-};
+}
 
 // ------------------------------------------------------------
 // Lepton histogram set
@@ -230,18 +235,37 @@ struct JetHistograms {
   }
 };
 
-// One set of branch readers per radius, with independent histograms per stage.
+// One set of branch readers per radius
 struct JetCollection {
   std::unique_ptr<TTreeReaderValue<Int_t>> nref;
   std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Before PAT-level JEC
   std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
   std::unique_ptr<TTreeReaderArray<Float_t>> eta;
   std::unique_ptr<TTreeReaderArray<Float_t>> phi;
+};
 
+struct JetCollectionHistograms {
   std::map<std::string, JetHistograms> histograms;
   ZHistograms zAfterRecoil;
 };
 
+struct CentralityHistograms {
+  // Event-level distributions
+  TH1D h_avg_rho;
+  TH1D h_centrality;
+
+  // Lepton working-point diagnostics
+  TH1D h_total_eta;
+  TH1D h_total_pt;
+  std::map<std::string, WorkingPointHistograms> workingPointHistograms;
+
+  // Lepton and Z distributions
+  std::map<std::string, LeptonHistograms> leptonHistograms;
+  std::map<std::string, ZHistograms> zHistograms;
+
+  // Jet distributions by radius
+  std::map<int, JetSelectionHistograms> jetHistograms;
+};
 
 }  // namespace zll
 
@@ -255,6 +279,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // ============================================================
   // 1. Analysis configuration
   // ============================================================
+  
+  // Centrality selections
+  const std::map<std::string, std::pair<int, int>> centralityStages = {
+      {"Cen0_100",  { 0, 100}},
+      {"Cen0_30",   { 0,  30}},
+      {"Cen30_80",  {30,  80}},
+      {"Cen80_100", {80, 100}}
+  };
 
   // Preliminary lepton selection
   constexpr auto leptonPtMin = 20.0;
@@ -315,6 +347,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const TString file_name = sample_name;
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
+
+  // Use a placeholder centrality for the pp case
+  const auto activeCentralityStages = isPbPb ? centralityStages
+    : std::map<std::string, std::pair<int, int>>{{"Inclusive", {0, 100}}}; 
 
   // ============================================================
   // 3. Input files and tree initialization
@@ -557,71 +593,71 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const std::string lepton_name = isMuon ? "#mu" : "e";
   const std::string pair_label = lepton_name + lepton_name;
 
+  // Map of CentralityHistograms for each CentralityStage
+  std::map<std::string, CentralityHistograms> centralityHistograms;
+
+  for (const auto& [cenStage, range] : activeCentralityStages) {
+    auto& hist = centralityHistograms[cenStage];
+    // ------------------------------------------------------------
+    // Event-level distributions
+    // ------------------------------------------------------------
+    hist.h_avg_rho.SetDirectory(nullptr);
+    hist.h_avg_rho.SetName("h_avg_rho");
+    hist.h_avg_rho.SetTitle(";<#rho> [GeV];Events");
+    hist.h_avg_rho.SetBins(50, 0, 400);
+
+    hist.h_centrality.SetDirectory(nullptr);
+    hist.h_centrality.SetName("h_centrality");
+    hist.h_centrality.SetTitle(";Centrality [%];Events");
+    hist.h_centrality.SetBins(200, 0, 100);
+
+    // ------------------------------------------------------------
+    // Lepton working-point diagnostics (MC)
+    // ------------------------------------------------------------
+    hist.h_total_eta.SetDirectory(nullptr);
+    hist.h_total_eta.SetName(("h_total_eta" + lepton_label).c_str());
+    hist.h_total_eta.SetTitle((";#eta^{" + lepton_name + "};Leptons").c_str());
+    hist.h_total_eta.SetBins(50, -2.5, 2.5);
+
+    hist.h_total_pt.SetDirectory(nullptr);
+    hist.h_total_pt.SetName(("h_total_pt_" + lepton_label).c_str());
+    hist.h_total_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Leptons").c_str());
+    hist.h_total_pt.SetBins(50, 0, 100);
+
+    for (auto& [name, wp] : workingPoints) {
+      auto& wpHist =  hist.workingPointHistograms[name];
+
+      wpHist.h_pass_eta.SetDirectory(nullptr);
+      wpHist.h_pass_eta.SetName(("h_pass_" + name + "_eta_" + lepton_label).c_str());
+      wpHist.h_pass_eta.SetTitle((";#eta^{" + lepton_name + "};Passing leptons").c_str());
+      wpHist.h_pass_eta.SetBins(50, -2.5, 2.5);
+
+      wpHist.h_pass_pt.SetDirectory(nullptr);
+      wpHist.h_pass_pt.SetName(("h_pass_" + name + "_pt_" + lepton_label).c_str());
+      wpHist.h_pass_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Passing leptons").c_str());
+      wpHist.h_pass_pt.SetBins(50, 0, 100);
+    }
+
   // ------------------------------------------------------------
-  // Event-level distributions
+  // Book lepton-Z-jets histograms
   // ------------------------------------------------------------
-  TH1D h_avg_rho(
-    "h_avg_rho",
-    ";<#rho> [GeV];Events",
-    50, 0, 400
-  );
-
-  TH1D h_centrality(
-    "h_centrality",
-    ";centrality;Events",
-    200,0,100
-  );
-  h_avg_rho.SetDirectory(nullptr);
-  h_centrality.SetDirectory(nullptr);
-
-  // ------------------------------------------------------------
-  // Lepton working-point diagnostics (MC)
-  // ------------------------------------------------------------
-  TH1D h_total_eta(
-      ("h_total_eta_" + lepton_label).c_str(),
-      (";#eta^{" + lepton_name + "};Leptons").c_str(),
-      50, -2.5, 2.5);
-
-  TH1D h_total_pt(
-      ("h_total_pt_" + lepton_label).c_str(),
-      (";p_{T}^{" + lepton_name + "} [GeV];Leptons").c_str(),
-      50, 0, 100);
-
-  h_total_eta.SetDirectory(nullptr);
-  h_total_pt.SetDirectory(nullptr);
-
-  for (auto& [name, wp] : workingPoints) {
-    wp.h_pass_eta.SetDirectory(nullptr);
-    wp.h_pass_eta.SetName(("h_pass_" + name + "_eta_" + lepton_label).c_str());
-    wp.h_pass_eta.SetTitle((";#eta^{" + lepton_name + "};Passing leptons").c_str());
-    wp.h_pass_eta.SetBins(50, -2.5, 2.5);
-
-    wp.h_pass_pt.SetDirectory(nullptr);
-    wp.h_pass_pt.SetName(("h_pass_" + name + "_pt_" + lepton_label).c_str());
-    wp.h_pass_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Passing leptons").c_str());
-    wp.h_pass_pt.SetBins(50, 0, 100);
-  }
-
-  // ------------------------------------------------------------
-  // Book lepton and Z selection stages
-  // ------------------------------------------------------------
-  std::map<std::string, LeptonHistograms> leptonHistograms;
+  
+  // Lepton distributions
   for (const auto& stage : leptonStages)
-    leptonHistograms[stage].book(lepton_label, lepton_name);
+    hist.leptonHistograms[stage].book(lepton_label, lepton_name);
 
-  std::map<std::string, ZHistograms> zHistograms;
+  // Z distributions
   for (const auto& stage : zStages)
-    zHistograms[stage].book(pair_label);
+    hist.zHistograms[stage].book(pair_label);
 
-  // ------------------------------------------------------------
-  // Jet histograms by radius and selection stage
-  // ------------------------------------------------------------
-  for (auto& [r, jet] : jets) {
-    // Book identical distributions for each cumulative selection stage.
+  // Jet distributions
+  for (const auto& [r, jet] : jets) {
+    auto& jetHist = hist.jetHistograms[r];
+
     for (const auto& stage : jetStages)
-      jet.histograms[stage].book(r);
+      jetHist.histograms[stage].book(r);
 
-    jet.zAfterRecoil.book(pair_label);
+    jetHist.zAfterRecoil.book(pair_label);
   }
 
   // ============================================================
