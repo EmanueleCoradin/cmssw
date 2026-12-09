@@ -105,6 +105,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   std::map<int, std::string> inclusiveJetPaths;
   std::map<int, std::unique_ptr<TChain>> inclusiveJetTrees;
   TChain hiFJRhoAnalyzerFinerBins("hiFJRhoAnalyzerFinerBins");
+  TChain HiTree("hiEvtAnalyzer/HiTree");
   TChain data("data");
   std::vector<std::string> matched_files;
 
@@ -149,8 +150,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       throw std::runtime_error("Missing lepton tree in " + path);
     if (isPbPb) {
       auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
+      auto* hiTree = file->Get<TTree>("hiEvtAnalyzer/HiTree");
+
       if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
         throw std::runtime_error("Missing or misaligned rho tree in " + path);
+      if (!hiTree)
+        throw std::runtime_error("Missing hi tree in " + path);
     }
 
     std::map<int, std::string> available;
@@ -196,14 +201,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Add the same ordered list of files to each chain.
   for (const auto& path : matched_files) {
     data.Add(TString(path + leptonTree));
-    if (isPbPb)
+    if (isPbPb){
       hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t");
+      HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree")
+    }
     for (auto& [r, tree] : inclusiveJetTrees)
       tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
   }
 
-  if (isPbPb)
+  if (isPbPb){
     data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+    data.AddFriend(&HiTree);
+  }
   for (auto& [r, tree] : inclusiveJetTrees)
     data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
 
@@ -249,6 +258,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     return sum_rho / rho->GetSize();
   };
 
+  auto computeCentrality = [](TTreeReaderArray<int>* centrality_bin) {
+    return centrality_bin/2.0;
+  }
+
   // ============================================================
   // 5. Histogram and working-point initialization
   // ============================================================
@@ -257,6 +270,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const std::string lepton_name = isMuon ? "#mu" : "e";
   const std::string pair_label = lepton_name + lepton_name;
   std::unique_ptr<TTreeReaderArray<double>> rho;
+  std::unique_ptr<TTreeReaderValue<Int_t>> centrality_bin;
   struct WorkingPoint {
     std::unique_ptr<TTreeReaderArray<bool>> muon;
     std::unique_ptr<TTreeReaderArray<int>> electron;
@@ -266,17 +280,24 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   std::map<std::string, WorkingPoint> workingPoints;
 
-  if (isPbPb)
+  if (isPbPb){
     rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
- 
+    centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
+  }
 
   // ------------------------------------------------------------
   // Event-level distributions
   // ------------------------------------------------------------
   TH1D h_avg_rho(
     "h_avg_rho",
-    ";<#rho> [GeV];Entries",
+    ";<#rho> [GeV];Events",
     50, 0, 400
+  );
+
+  TH1D h_centrality(
+    "h_centrality",
+    ";centrality;Events",
+    100,0,100
   );
 
   // ------------------------------------------------------------
@@ -344,6 +365,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   }
 
   h_avg_rho.SetDirectory(nullptr);
+  h_centrality.SetDirectory(nullptr);
 
   // ------------------------------------------------------------
   // Lepton histogram set
@@ -659,6 +681,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // ------------------------------------------------------------
     if(rho)
       h_avg_rho.Fill(computeAvgRho(rho.get()));
+    if(centrality_bin)
+      h_centrality.Fill(computeCentrality(centrality_bin.get()));
 
     TLorentzVector lMinus, lPlus;
 
@@ -786,6 +810,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (isPbPb) {
     output.mkdir("Event")->cd();
     h_avg_rho.Write();
+    h_centrality.Write();
   }
 
   // ------------------------------------------------------------
