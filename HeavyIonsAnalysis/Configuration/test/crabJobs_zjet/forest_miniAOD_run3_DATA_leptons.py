@@ -299,7 +299,7 @@ process.pAna = cms.EndPath(process.skimanalysis)
 # Loose dielectron skim
 from HLTrigger.HLTfilters.hltHighLevel_cfi import hltHighLevel
 process.hltfilter = hltHighLevel.clone(
-    HLTPaths = ["HLT_HIDoubleEle15Gsf_v*"],
+    HLTPaths = ["HLT_HIEle20Gsf_v*"],
     andOr = True,
     throw = True
 )

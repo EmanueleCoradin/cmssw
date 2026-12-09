@@ -7,9 +7,7 @@ prime = int(os.environ.get('HI_PHYSICS_RAW_PRIME', '0'))
 if prime not in range(32):
     raise ValueError('HI_PHYSICS_RAW_PRIME must be between 0 and 31')
 
-# Preserve the existing Prime0-3 production namespace.
-parts = 4 if prime < 4 else 32
-config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v2_{parts}parts_retry1'
+config.General.requestName = f'PbPb23_DATA_HIPhysicsRawPrime{prime}_v3_HLT_HIEle20Gsf_32parts'
 
 config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'

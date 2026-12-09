@@ -94,11 +94,11 @@ class SchedulerTest(unittest.TestCase):
         result["jobsPerStatus"]["failed"] = 2
         self.assertIsNone(driver.job_snapshot(result))
 
-    def test_legacy_and_new_names(self):
+    def test_ele20_project_names(self):
         self.assertEqual(driver.project_path(3).name,
-                         "crab_PbPb23_DATA_HIPhysicsRawPrime3_v2_4parts_retry1")
+                         "crab_PbPb23_DATA_HIPhysicsRawPrime3_v3_HLT_HIEle20Gsf_32parts")
         self.assertEqual(driver.project_path(31).name,
-                         "crab_PbPb23_DATA_HIPhysicsRawPrime31_v2_32parts_retry1")
+                         "crab_PbPb23_DATA_HIPhysicsRawPrime31_v3_HLT_HIEle20Gsf_32parts")
 
     def test_retry_after_all_initial_tasks(self):
         failed = {"1": (0, None)}

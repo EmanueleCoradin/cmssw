@@ -13,9 +13,7 @@ from CRABAPI.RawCommand import crabCommand
 
 
 def project_path(prime):
-    # Reuse the already submitted Prime0-3 tasks.
-    parts = 4 if prime < 4 else 32
-    return Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v2_{}parts_retry1".format(prime, parts))
+    return Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v3_HLT_HIEle20Gsf_32parts".format(prime))
 
 
 def job_snapshot(result):
