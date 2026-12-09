@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process PbPb partitions with overlapping transfer tails, then retry failed jobs."""
+"""Process PbPb partitions with overlapping job tails, then retry failed jobs."""
 
 import argparse
 from collections import Counter
@@ -37,14 +37,14 @@ def attempt_signature(result, jobid):
 
 
 def in_transfer_tail(states, percent):
-    """True when only a small fraction of jobs remain in stage-out."""
+    """True when only a small fraction of jobs are running or transferring."""
     counts = Counter(states.values())
-    transferring = counts["transferring"]
+    active = counts["running"] + counts["transferring"]
     return (percent > 0
             and counts["finished"] > 0
-            and 0 < transferring
-            and 100 * transferring <= percent * len(states)
-            and set(counts) <= {"finished", "failed", "transferring"})
+            and 0 < active
+            and 100 * active <= percent * len(states)
+            and set(counts) <= {"finished", "failed", "running", "transferring"})
 
 
 def wait_for_completion(project, interval, previous=None, transfer_tail_percent=0,
@@ -52,7 +52,7 @@ def wait_for_completion(project, interval, previous=None, transfer_tail_percent=
     """Return failed IDs and retry signatures once all jobs terminate.
 
     In the first pass only, a positive transfer_tail_percent permits returning
-    None early when the remaining active jobs are all transferring.
+    None early when only a small fraction of jobs are running or transferring.
 
     After resubmission, require evidence of a new attempt for every requested
     job before accepting another terminal status (the scheduler cache can lag).
@@ -108,9 +108,11 @@ def wait_for_completion(project, interval, previous=None, transfer_tail_percent=
                 if expected_jobs is not None and len(states) != expected_jobs:
                     raise RuntimeError("Expected {} jobs, found {}: {}".format(
                         expected_jobs, len(states), project))
+                running = sum(s == "running" for s in states.values())
                 transferring = sum(s == "transferring" for s in states.values())
-                print("{}: transfer tail ({}/{} jobs); releasing next partition.".format(
-                    project.name, transferring, len(states)), flush=True)
+                print("{}: active job tail ({}/{} jobs: {} running, {} transferring); "
+                      "releasing next partition.".format(
+                          project.name, running + transferring, len(states), running, transferring), flush=True)
                 return None
             incomplete = incomplete + 1 if terminal and pending else 0
 
@@ -136,7 +138,7 @@ def main():
     parser.add_argument("--retry-rounds", type=int, default=1,
                         help="Deferred retry rounds per invocation (default: 1; 0 disables)")
     parser.add_argument("--transfer-tail-percent", type=int, default=10,
-                        help="Maximum percentage of jobs still transferring before submitting the next partition "
+                        help="Maximum percentage of jobs still running or transferring before submitting the next partition "
                              "(default: 10; 0 disables overlap)")
     args = parser.parse_args()
     if args.first_prime > args.last_prime:
