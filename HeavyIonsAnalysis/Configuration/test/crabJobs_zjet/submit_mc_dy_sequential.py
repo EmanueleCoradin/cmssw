@@ -120,8 +120,9 @@ def main():
         print("Processing partitions {:03d} through {:03d} (inclusive)".format(
             args.first_part, last_part), flush=True)
         failures = {}
-        # First pass: overlap at most two partitions, without resubmitting failures.
-        draining_part = None
+        # Release each successor at the active-job threshold; older tails may
+        # drain concurrently. Collect all terminal results before retrying.
+        draining_parts = []
         for part in range(args.first_part, last_part + 1):
             size = sizes[part]
             project = project_path(part)
@@ -137,23 +138,23 @@ def main():
                     raise RuntimeError("Missing CRAB project: {}".format(project))
             else:
                 print("Monitoring existing task {}".format(project), flush=True)
-            # Finish draining the predecessor before allowing another submission.
-            if draining_part is not None:
-                failures[draining_part] = wait_for_completion(
-                    project_path(draining_part), args.poll_seconds,
-                    expected_jobs=sizes[draining_part])
-                draining_part = None
-
             tail_percent = (args.transfer_tail_percent
                             if part < last_part else 0)
             failed = wait_for_completion(
                 project, args.poll_seconds, transfer_tail_percent=tail_percent,
                 expected_jobs=size)
             if failed is None:
-                draining_part = part
+                draining_parts.append(part)
             else:
                 failures[part] = failed
 
+        # All requested tasks have now been submitted. No early release here.
+        for part in draining_parts:
+            failures[part] = wait_for_completion(
+                project_path(part), args.poll_seconds, expected_jobs=sizes[part])
+
+        # Retain ascending partition order for the deferred retry phase.
+        failures = dict(sorted(failures.items()))
         report_failures(failures)
         for round_number in range(1, args.retry_rounds + 1):
             if not any(failures.values()):

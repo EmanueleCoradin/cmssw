@@ -115,7 +115,7 @@ class DYPartitionTest(unittest.TestCase):
                                   ("submit", 2), ("wait", 2),
                                   ("wait", 0), ("retry", 0), ("wait", 0)])
 
-    def test_transfer_tail_and_restart(self):
+    def test_multiple_overlapping_tails_and_restart(self):
         manifest = {"dataset": driver.DATASET, "files_per_task": 2,
                     "files": self.files[:7]}
         driver.MANIFEST.write_text(json.dumps(manifest))
@@ -144,9 +144,10 @@ class DYPartitionTest(unittest.TestCase):
                      patch.object(driver, "wait_for_completion", side_effect=wait):
                     driver.main()
                 expected = [("submit", 0), ("wait", 0, 10),
-                            ("submit", 1), ("wait", 0, 0), ("wait", 1, 10),
-                            ("submit", 2), ("wait", 1, 0), ("wait", 2, 10),
-                            ("submit", 3), ("wait", 2, 0), ("wait", 3, 0)]
+                            ("submit", 1), ("wait", 1, 10),
+                            ("submit", 2), ("wait", 2, 10),
+                            ("submit", 3), ("wait", 3, 0),
+                            ("wait", 0, 0), ("wait", 1, 0), ("wait", 2, 0)]
                 if resume:
                     expected = [e for e in expected if e not in
                                 (("submit", 0), ("submit", 1))]
@@ -191,7 +192,7 @@ class DYPartitionTest(unittest.TestCase):
              patch.object(driver, "crabCommand", side_effect=retry):
             driver.main()
         self.assertEqual(events, [("submit", 2), ("wait", 2, 10),
-                                  ("submit", 3), ("wait", 2, 0), ("wait", 3, 0),
+                                  ("submit", 3), ("wait", 3, 0), ("wait", 2, 0),
                                   ("wait", 2, 0), ("retry", 2), ("wait", 2, 0)])
         self.assertFalse(driver.project_path(4).exists())
 
