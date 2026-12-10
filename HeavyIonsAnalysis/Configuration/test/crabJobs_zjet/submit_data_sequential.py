@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from contextlib import ExitStack
 from CRABAPI.RawCommand import crabCommand
 
 
@@ -149,8 +150,12 @@ def main():
         parser.error("--transfer-tail-percent must be between 0 and 100")
 
     os.chdir(str(Path(__file__).resolve().parent))
-    with open(".crab_data_sequence.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with ExitStack() as locks:
+        for prime in range(args.first_prime, args.last_prime + 1):
+            lock = locks.enter_context(
+                open(f".crab_data_prime{prime}.lock", "a")
+            )
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         failures = {}
         # First pass: overlap at most two partitions, without resubmitting failures.
         draining_prime = None

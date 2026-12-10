@@ -13,12 +13,12 @@ config.JobType.pluginName = 'Analysis'
 config.JobType.psetName = 'forest_miniAOD_run3_DATA_leptons.py'
 config.JobType.numCores = 2
 config.JobType.maxMemoryMB = 2500 * 2
-config.JobType.maxJobRuntimeMin = 500
+config.JobType.maxJobRuntimeMin = 700
 config.JobType.allowUndistributedCMSSW = True
 
 config.Data.inputDataset = f'/HIPhysicsRawPrime{prime}/HIRun2023A-PromptReco-v2/MINIAOD'
 config.Data.splitting = 'LumiBased'
-config.Data.unitsPerJob = 500
+config.Data.unitsPerJob = 1500
 # Process all certified lumisections of the selected partition.
 config.Data.totalUnits = -1
 config.Data.publication = False
