@@ -45,7 +45,7 @@ struct WorkingPoint {
 struct WorkingPointHistograms{
   TH1D h_pass_eta;
   TH1D h_pass_pt;
-}
+};
 
 // ------------------------------------------------------------
 // Lepton histogram set
@@ -264,7 +264,7 @@ struct CentralityHistograms {
   std::map<std::string, ZHistograms> zHistograms;
 
   // Jet distributions by radius
-  std::map<int, JetSelectionHistograms> jetHistograms;
+  std::map<int, JetCollectionHistograms> jetHistograms;
 };
 
 }  // namespace zll
@@ -615,7 +615,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // Lepton working-point diagnostics (MC)
     // ------------------------------------------------------------
     hist.h_total_eta.SetDirectory(nullptr);
-    hist.h_total_eta.SetName(("h_total_eta" + lepton_label).c_str());
+    hist.h_total_eta.SetName(("h_total_eta_" + lepton_label).c_str());
     hist.h_total_eta.SetTitle((";#eta^{" + lepton_name + "};Leptons").c_str());
     hist.h_total_eta.SetBins(50, -2.5, 2.5);
 
@@ -638,26 +638,27 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       wpHist.h_pass_pt.SetBins(50, 0, 100);
     }
 
-  // ------------------------------------------------------------
-  // Book lepton-Z-jets histograms
-  // ------------------------------------------------------------
-  
-  // Lepton distributions
-  for (const auto& stage : leptonStages)
-    hist.leptonHistograms[stage].book(lepton_label, lepton_name);
+    // ------------------------------------------------------------
+    // Book lepton-Z-jets histograms
+    // ------------------------------------------------------------
+    
+    // Lepton distributions
+    for (const auto& stage : leptonStages)
+      hist.leptonHistograms[stage].book(lepton_label, lepton_name);
 
-  // Z distributions
-  for (const auto& stage : zStages)
-    hist.zHistograms[stage].book(pair_label);
+    // Z distributions
+    for (const auto& stage : zStages)
+      hist.zHistograms[stage].book(pair_label);
 
-  // Jet distributions
-  for (const auto& [r, jet] : jets) {
-    auto& jetHist = hist.jetHistograms[r];
+    // Jet distributions
+    for (const auto& [r, jet] : jets) {
+      auto& jetHist = hist.jetHistograms[r];
 
-    for (const auto& stage : jetStages)
-      jetHist.histograms[stage].book(r);
+      for (const auto& stage : jetStages)
+        jetHist.histograms[stage].book(r);
 
-    jetHist.zAfterRecoil.book(pair_label);
+      jetHist.zAfterRecoil.book(pair_label);
+    }
   }
 
   // ============================================================
@@ -668,181 +669,193 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   while (fReader.Next()) {
     ++processed_events;
 
-    // ------------------------------------------------------------
-    // Lepton working-point diagnostics (MC)
-    // ------------------------------------------------------------
-    // WP passing fractions conditional on reconstruction, before pair selection.
-    if (!isData) {
-      for (auto& [name, wp] : workingPoints) {
-        const auto size = isMuon ? wp.muon->GetSize() : wp.electron->GetSize();
-        if (size != static_cast<size_t>(*nReco))
-          throw std::runtime_error("Inconsistent lepton multiplicity for " + name);
-      }
+    // retrieve the centrality bin (set to 0 if pp)
+    const auto hiBin = isPbPb ? **centrality_bin : 0;
 
-      for (int i = 0; i < *nReco; ++i) {
-        h_total_eta.Fill(recoEta[i]);
-        h_total_pt.Fill(recoPt[i]);
+    for (const auto& [cenStage, range] : activeCentralityStages) {
+      const auto& [min, max] = range;
 
+      // Continue until the correct centrality bin is identified 
+      if (isPbPb && (hiBin < 2 * min || hiBin >= 2 * max))
+        continue;
+
+      auto& hist = centralityHistograms.at(cenStage);
+
+      // ------------------------------------------------------------
+      // Lepton working-point diagnostics (MC)
+      // ------------------------------------------------------------
+      // WP passing fractions conditional on reconstruction, before pair selection.
+      if (!isData) {
         for (auto& [name, wp] : workingPoints) {
-          // Electron flags are integers: only positive values pass.
-          const auto passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
-          if (passWP) {
-            wp.h_pass_eta.Fill(recoEta[i]);
-            wp.h_pass_pt.Fill(recoPt[i]);
+          const auto size = isMuon ? wp.muon->GetSize() : wp.electron->GetSize();
+          if (size != static_cast<size_t>(*nReco))
+            throw std::runtime_error("Inconsistent lepton multiplicity for " + name);
+        }
+
+        for (int i = 0; i < *nReco; ++i) {
+          hist.h_total_eta.Fill(recoEta[i]);
+          hist.h_total_pt.Fill(recoPt[i]);
+
+          for (auto& [name, wp] : workingPoints) {
+            // Electron flags are integers: only positive values pass.
+            const auto passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
+            if (passWP) {
+              hist.wp.h_pass_eta.Fill(recoEta[i]);
+              hist.wp.h_pass_pt.Fill(recoPt[i]);
+            }
           }
         }
       }
-    }
 
-    // ------------------------------------------------------------
-    // Inclusive and kinematic single-lepton distributions
-    // ------------------------------------------------------------
-    // Single-lepton diagnostics in every event, before OS pairing.
-    auto& inclusiveLeptons = leptonHistograms.at("Inclusive");
-    auto& kinematicLeptons = leptonHistograms.at("Kinematic");
-    auto nKinematicLeptons = 0;
-    for (auto i = 0; i < *nReco; ++i) {
-      TLorentzVector p4;
-      p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
-      inclusiveLeptons.fill(p4);
-      if (passLeptonKinematics(p4)) {
-        kinematicLeptons.fill(p4);
-        ++nKinematicLeptons;
+      // ------------------------------------------------------------
+      // Inclusive and kinematic single-lepton distributions
+      // ------------------------------------------------------------
+      // Single-lepton diagnostics in every event, before OS pairing.
+      auto& inclusiveLeptons = hist.leptonHistograms.at("Inclusive");
+      auto& kinematicLeptons = hist.leptonHistograms.at("Kinematic");
+      auto nKinematicLeptons = 0;
+      for (auto i = 0; i < *nReco; ++i) {
+        TLorentzVector p4;
+        p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
+        inclusiveLeptons.fill(p4);
+        if (passLeptonKinematics(p4)) {
+          kinematicLeptons.fill(p4);
+          ++nKinematicLeptons;
+        }
       }
-    }
-    inclusiveLeptons.h_nlepton.Fill(*nReco);
-    kinematicLeptons.h_nlepton.Fill(nKinematicLeptons);
+      inclusiveLeptons.h_nlepton.Fill(*nReco);
+      kinematicLeptons.h_nlepton.Fill(nKinematicLeptons);
 
-    // ------------------------------------------------------------
-    // Opposite-sign dilepton reconstruction
-    // ------------------------------------------------------------
-    if (*nReco < 2) continue;
-    
-    // Look for the ll pair with highest pT
-    auto iHighPtMinus = -1;
-    auto iHighPtPlus = -1;
-    for (auto i = 0; i < *nReco; ++i) {
-      if(recoCharge[i] == -1){
-        if(iHighPtMinus==-1 || recoPt[i] > recoPt[iHighPtMinus])
-          iHighPtMinus = i; 
-      }
-      else if(recoCharge[i] == +1){
-        if(iHighPtPlus==-1 || recoPt[i] > recoPt[iHighPtPlus])
-          iHighPtPlus = i; 
-      }
-    }
-
-    if(iHighPtMinus==-1 || iHighPtPlus==-1)
-      continue;
-    
-    // ------------------------------------------------------------
-    // Event-level rho after OS pairing
-    // ------------------------------------------------------------
-    if(rho)
-      h_avg_rho.Fill(computeAvgRho(rho.get()));
-    if(centrality_bin)
-      h_centrality.Fill(**centrality_bin / 2.0);
-
-    TLorentzVector lMinus, lPlus;
-
-    lMinus.SetPtEtaPhiM(
-      recoPt[iHighPtMinus],
-      recoEta[iHighPtMinus],
-      recoPhi[iHighPtMinus],
-      leptonMass
-    );
-    lPlus.SetPtEtaPhiM(
-      recoPt[iHighPtPlus],
-      recoEta[iHighPtPlus],
-      recoPhi[iHighPtPlus],
-      leptonMass
-    );
-    
-    // ------------------------------------------------------------
-    // Z candidate selection and selected-pair distributions
-    // ------------------------------------------------------------
-    // Keep the original highest-pT OS pair, without changing its selection.
-    const TLorentzVector Z = lMinus + lPlus;
-    zHistograms.at("Inclusive").fill(Z);
-
-    if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
-      continue;
-
-    zHistograms.at("LeptonSelection").fill(Z);
-
-    // Preserve the original selected-pair lepton distributions separately
-    // from the single-lepton diagnostic population.
-    auto& pairLeptons = leptonHistograms.at("PairSelection");
-    pairLeptons.fill(lMinus);
-    pairLeptons.fill(lPlus);
-    pairLeptons.h_nlepton.Fill(2);
-
-    // ------------------------------------------------------------
-    // Jet selection and Z + recoil jet distributions
-    // ------------------------------------------------------------
-    // Jet distributions conditional on the selected dilepton event.
-    for (auto& [r, jet] : jets) {
-      const auto nref = **jet.nref;
-      if (nref < 0)
-        throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
-
-      auto& inclusive = jet.histograms.at("Inclusive");
-      auto& kinematic = jet.histograms.at("Kinematic");
-      auto& cleaned = jet.histograms.at("LeptonCleaning");
-      auto& recoil = jet.histograms.at("Recoil");
-
-      int nKinematic = 0;
-      int nCleaned = 0;
-      int nRecoil = 0;
-
-      for (auto i = 0; i < nref; ++i) {
-        const auto rawpt = (*jet.rawpt)[i];
-        const auto pt    = (*jet.pt)[i];
-        const auto eta   = (*jet.eta)[i];
-        const auto phi   = (*jet.phi)[i];
-
-        TLorentzVector jetP4;
-        jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
-
-        const auto deltaR_Zj = Z.DeltaR(jetP4);
-        const auto deltaPhi_Zj = std::abs(Z.DeltaPhi(jetP4));
-        const auto minDeltaR = std::min(
-            lMinus.DeltaR(jetP4),
-            lPlus.DeltaR(jetP4));
-
-        // Inclusive: all stored jets.
-        inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
-
-        // Kinematic selection: use stored PAT pt for now.
-        // Analysis-level JEC and JER will precede this cut when introduced.
-        if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
-          continue;
-        ++nKinematic;
-        kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
-
-        // Lepton-jet cleaning (both leptons).
-        if (minDeltaR < leptonJetDeltaRMin)
-          continue;
-        ++nCleaned;
-        cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
-
-        // Recoil selection.
-        if (deltaPhi_Zj <= recoilDeltaPhiMin)
-          continue;
-        ++nRecoil;
-        recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+      // ------------------------------------------------------------
+      // Opposite-sign dilepton reconstruction
+      // ------------------------------------------------------------
+      if (*nReco < 2) continue;
+      
+      // Look for the ll pair with highest pT
+      auto iHighPtMinus = -1;
+      auto iHighPtPlus = -1;
+      for (auto i = 0; i < *nReco; ++i) {
+        if(recoCharge[i] == -1){
+          if(iHighPtMinus==-1 || recoPt[i] > recoPt[iHighPtMinus])
+            iHighPtMinus = i; 
+        }
+        else if(recoCharge[i] == +1){
+          if(iHighPtPlus==-1 || recoPt[i] > recoPt[iHighPtPlus])
+            iHighPtPlus = i; 
+        }
       }
 
-      // Fill once per selected dilepton event, including zero surviving jets.
-      inclusive.h_njet.Fill(nref);
-      kinematic.h_njet.Fill(nKinematic);
-      cleaned.h_njet.Fill(nCleaned);
-      recoil.h_njet.Fill(nRecoil);
-      if (nRecoil > 0)
-        jet.zAfterRecoil.fill(Z);
+      if(iHighPtMinus==-1 || iHighPtPlus==-1)
+        continue;
+      
+      // ------------------------------------------------------------
+      // Event-level rho after OS pairing
+      // ------------------------------------------------------------
+      if(rho)
+        hist.h_avg_rho.Fill(computeAvgRho(rho.get()));
+      if(centrality_bin)
+        hist.h_centrality.Fill(**centrality_bin / 2.0);
+
+      TLorentzVector lMinus, lPlus;
+
+      lMinus.SetPtEtaPhiM(
+        recoPt[iHighPtMinus],
+        recoEta[iHighPtMinus],
+        recoPhi[iHighPtMinus],
+        leptonMass
+      );
+      lPlus.SetPtEtaPhiM(
+        recoPt[iHighPtPlus],
+        recoEta[iHighPtPlus],
+        recoPhi[iHighPtPlus],
+        leptonMass
+      );
+      
+      // ------------------------------------------------------------
+      // Z candidate selection and selected-pair distributions
+      // ------------------------------------------------------------
+      // Keep the original highest-pT OS pair, without changing its selection.
+      const TLorentzVector Z = lMinus + lPlus;
+      zHistograms.at("Inclusive").fill(Z);
+
+      if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
+        continue;
+
+      zHistograms.at("LeptonSelection").fill(Z);
+
+      // Preserve the original selected-pair lepton distributions separately
+      // from the single-lepton diagnostic population.
+      auto& pairLeptons = hist.leptonHistograms.at("PairSelection");
+      pairLeptons.fill(lMinus);
+      pairLeptons.fill(lPlus);
+      pairLeptons.h_nlepton.Fill(2);
+
+      // ------------------------------------------------------------
+      // Jet selection and Z + recoil jet distributions
+      // ------------------------------------------------------------
+      // Jet distributions conditional on the selected dilepton event.
+      for (auto& [r, jet] : jets) {
+        const auto nref = **jet.nref;
+        if (nref < 0)
+          throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
+
+        auto& inclusive = hist.jet.histograms.at("Inclusive");
+        auto& kinematic = hist.jet.histograms.at("Kinematic");
+        auto& cleaned = hist.jet.histograms.at("LeptonCleaning");
+        auto& recoil = hist.jet.histograms.at("Recoil");
+
+        int nKinematic = 0;
+        int nCleaned = 0;
+        int nRecoil = 0;
+
+        for (auto i = 0; i < nref; ++i) {
+          const auto rawpt = (*jet.rawpt)[i];
+          const auto pt    = (*jet.pt)[i];
+          const auto eta   = (*jet.eta)[i];
+          const auto phi   = (*jet.phi)[i];
+
+          TLorentzVector jetP4;
+          jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
+
+          const auto deltaR_Zj = Z.DeltaR(jetP4);
+          const auto deltaPhi_Zj = std::abs(Z.DeltaPhi(jetP4));
+          const auto minDeltaR = std::min(
+              lMinus.DeltaR(jetP4),
+              lPlus.DeltaR(jetP4));
+
+          // Inclusive: all stored jets.
+          inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+
+          // Kinematic selection: use stored PAT pt for now.
+          // Analysis-level JEC and JER will precede this cut when introduced.
+          if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
+            continue;
+          ++nKinematic;
+          kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+
+          // Lepton-jet cleaning (both leptons).
+          if (minDeltaR < leptonJetDeltaRMin)
+            continue;
+          ++nCleaned;
+          cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+
+          // Recoil selection.
+          if (deltaPhi_Zj <= recoilDeltaPhiMin)
+            continue;
+          ++nRecoil;
+          recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+        }
+
+        // Fill once per selected dilepton event, including zero surviving jets.
+        inclusive.h_njet.Fill(nref);
+        kinematic.h_njet.Fill(nKinematic);
+        cleaned.h_njet.Fill(nCleaned);
+        recoil.h_njet.Fill(nRecoil);
+        if (nRecoil > 0)
+          hist.jet.zAfterRecoil.fill(Z);
+      }
     }
   }
-
   // ============================================================
   // 7. Event-loop validation and ROOT output
   // ============================================================
@@ -862,90 +875,100 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TFile output(outputName, "RECREATE");
   if (output.IsZombie())
     throw std::runtime_error("Cannot create inclusive output file");
+  
+  for (auto& [cenStage, hist] : centralityHistograms) {
+    auto* centralityDir = output.mkdir(cenStage.c_str());
 
-  // ------------------------------------------------------------
-  // Event-level output
-  // ------------------------------------------------------------
-  if (isPbPb) {
-    output.mkdir("Event")->cd();
-    h_avg_rho.Write();
-    h_centrality.Write();
-  }
+    // ------------------------------------------------------------
+    // Event-level output
+    // ------------------------------------------------------------
+    if (isPbPb) {
+      centralityDir->mkdir("Event")->cd();
+      hist.h_avg_rho.Write();
+      hist.h_centrality.Write();
+    }
 
-  // ------------------------------------------------------------
-  // Z candidate output
-  // ------------------------------------------------------------
-  auto* zDir = output.mkdir("Z");
-  for (const auto& stage : zStages) {
-    zDir->mkdir(stage.c_str())->cd();
-    if (stage=="JetSelection" && !jets.empty()){
-      for (auto& [r, jet] : jets) {
-        zDir->mkdir(Form("R0%d", r))->cd();
-        jet.zAfterRecoil.write();
+    // ------------------------------------------------------------
+    // Z candidate output
+    // ------------------------------------------------------------
+    auto* zDir = centralityDir->mkdir("Z");
+    for (const auto& stage : zStages) {
+      auto* stageDir = zDir->mkdir(stage.c_str());
+      stageDir->cd();
+
+      if (stage=="JetSelection" && !jets.empty()){
+        for (auto& [r, jet] : hist.jetHistograms) {
+          stageDir->mkdir(Form("R0%d", r))->cd();
+          jetHist.zAfterRecoil.write();
+        }
+      }
+      else
+        hist.zHistograms.at(stage).write();
+    }
+
+    // ------------------------------------------------------------
+    // Lepton output
+    // ------------------------------------------------------------
+    auto* leptonDir = centralityDir->mkdir("Leptons");
+    for (const auto& stage : leptonStages) {
+      leptonDir->mkdir(stage.c_str())->cd();
+      hist.leptonHistograms.at(stage).write();
+    }
+
+    // ------------------------------------------------------------
+    // Working-point passing fractions (MC)
+    // ------------------------------------------------------------
+    if (!isData) {
+      auto* efficiencyDir = leptonDir->mkdir("Efficiency");
+      efficiencyDir->cd();
+
+      hist.h_total_eta.Write();
+      hist.h_total_pt.Write();
+
+      for (auto& [name, wp] : hist.workingPointHistograms) {
+        TH1D h_effic_eta(wp.h_pass_eta);
+        h_effic_eta.SetDirectory(nullptr);
+        h_effic_eta.SetName(("h_effic_" + name + "_eta_" + lepton_label).c_str());
+        h_effic_eta.SetTitle((";#eta^{" + lepton_name + "};Efficiency").c_str());
+        h_effic_eta.Divide(&wp.h_pass_eta, &hist.h_total_eta, 1., 1., "B");
+
+        TH1D h_effic_pt(wp.h_pass_pt);
+        h_effic_pt.SetDirectory(nullptr);
+        h_effic_pt.SetName(("h_effic_" + name + "_pt_" + lepton_label).c_str());
+        h_effic_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Efficiency").c_str());
+        h_effic_pt.Divide(&wp.h_pass_pt, &hist.h_total_pt, 1., 1., "B");
+
+        // Group working points by ID/isolation family.
+        const char* family = name.find("MVAId") == 0 ? "MVAId" :
+                            name.find("MVAIso") == 0 ? "MVAIso" :
+                            name.find("CutId") == 0 ? "CutId" : "TightID";
+
+        auto* familyDir = efficiencyDir->GetDirectory(family);
+        if (!familyDir)
+          familyDir = efficiencyDir->mkdir(family);
+
+        familyDir->cd();
+        h_effic_eta.Write();
+        h_effic_pt.Write();
       }
     }
-    else
-      zHistograms.at(stage).write();
-  }
 
-  // ------------------------------------------------------------
-  // Lepton output
-  // ------------------------------------------------------------
-  auto* leptonDir = output.mkdir("Leptons");
-  for (const auto& stage : leptonStages) {
-    leptonDir->mkdir(stage.c_str())->cd();
-    leptonHistograms.at(stage).write();
-  }
+    // ------------------------------------------------------------
+    // Jet output by radius and selection stage
+    // ------------------------------------------------------------
+    if (!hist.jetHistograms.empty()) {
+      auto* jetDir = centralityDir->mkdir("Jets");
 
-  // ------------------------------------------------------------
-  // Working-point passing fractions (MC)
-  // ------------------------------------------------------------
-  if (!isData) {
-    auto* efficiencyDir = leptonDir->mkdir("Efficiency");
-    efficiencyDir->cd();
-    h_total_eta.Write();
-    h_total_pt.Write();
+      for (auto& [r, jetHist] : hist.jetHistograms) {
+        auto* radiusDir = jetDir->mkdir(Form("R0%d", r));
 
-    for (auto& [name, wp] : workingPoints) {
-      TH1D h_effic_eta(wp.h_pass_eta);
-      h_effic_eta.SetDirectory(nullptr);
-      h_effic_eta.SetName(("h_effic_" + name + "_eta_" + lepton_label).c_str());
-      h_effic_eta.SetTitle((";#eta^{" + lepton_name + "};Efficiency").c_str());
-      h_effic_eta.Divide(&wp.h_pass_eta, &h_total_eta, 1., 1., "B");
-
-      TH1D h_effic_pt(wp.h_pass_pt);
-      h_effic_pt.SetDirectory(nullptr);
-      h_effic_pt.SetName(("h_effic_" + name + "_pt_" + lepton_label).c_str());
-      h_effic_pt.SetTitle((";p_{T}^{" + lepton_name + "} [GeV];Efficiency").c_str());
-      h_effic_pt.Divide(&wp.h_pass_pt, &h_total_pt, 1., 1., "B");
-
-      // Group working points by ID/isolation family.
-      const char* family = name.find("MVAId") == 0 ? "MVAId" :
-                           name.find("MVAIso") == 0 ? "MVAIso" :
-                           name.find("CutId") == 0 ? "CutId" : "TightID";
-      auto* familyDir = efficiencyDir->GetDirectory(family);
-      if (!familyDir)
-        familyDir = efficiencyDir->mkdir(family);
-      familyDir->cd();
-      h_effic_eta.Write();
-      h_effic_pt.Write();
-    }
-  }
-
-  // ------------------------------------------------------------
-  // Jet output by radius and selection stage
-  // ------------------------------------------------------------
-  if (!jets.empty()) {
-    auto* jetDir = output.mkdir("Jets");
-    for (auto& [r, jet] : jets) {
-      auto* radiusDir = jetDir->mkdir(Form("R0%d", r));
-      for (const auto& stage : jetStages) {
-        radiusDir->mkdir(stage.c_str())->cd();
-        jet.histograms.at(stage).write();
+        for (const auto& stage : jetStages) {
+          radiusDir->mkdir(stage.c_str())->cd();
+          jetHist.histograms.at(stage).write();
+        }
       }
     }
   }
-
   output.cd();
   output.Close();
 }
