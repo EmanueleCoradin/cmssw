@@ -672,10 +672,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // retrieve the centrality bin (set to 0 if pp)
     const auto hiBin = isPbPb ? **centrality_bin : 0;
 
+    if (isPbPb && (hiBin < 0 || hiBin >= 200)) {
+      std::cerr << "WARNING: Invalid hiBin = " << hiBin
+                << " at event " << processed_events << std::endl;
+      continue;
+    }
+
     for (const auto& [cenStage, range] : activeCentralityStages) {
       const auto& [min, max] = range;
 
-      // Continue until the correct centrality bin is identified 
+      // Fill every centrality interval containing this event.
       if (isPbPb && (hiBin < 2 * min || hiBin >= 2 * max))
         continue;
 
@@ -700,8 +706,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
             // Electron flags are integers: only positive values pass.
             const auto passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
             if (passWP) {
-              hist.wp.h_pass_eta.Fill(recoEta[i]);
-              hist.wp.h_pass_pt.Fill(recoPt[i]);
+              auto& wpHist = hist.workingPointHistograms.at(name);
+              wpHist.h_pass_eta.Fill(recoEta[i]);
+              wpHist.h_pass_pt.Fill(recoPt[i]);
             }
           }
         }
@@ -749,7 +756,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         continue;
       
       // ------------------------------------------------------------
-      // Event-level rho after OS pairing
+      // Event-level rho and centrality after OS pairing
       // ------------------------------------------------------------
       if(rho)
         hist.h_avg_rho.Fill(computeAvgRho(rho.get()));
@@ -776,12 +783,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // ------------------------------------------------------------
       // Keep the original highest-pT OS pair, without changing its selection.
       const TLorentzVector Z = lMinus + lPlus;
-      zHistograms.at("Inclusive").fill(Z);
+      hist.zHistograms.at("Inclusive").fill(Z);
 
       if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
         continue;
 
-      zHistograms.at("LeptonSelection").fill(Z);
+      hist.zHistograms.at("LeptonSelection").fill(Z);
 
       // Preserve the original selected-pair lepton distributions separately
       // from the single-lepton diagnostic population.
@@ -799,10 +806,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         if (nref < 0)
           throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
 
-        auto& inclusive = hist.jet.histograms.at("Inclusive");
-        auto& kinematic = hist.jet.histograms.at("Kinematic");
-        auto& cleaned = hist.jet.histograms.at("LeptonCleaning");
-        auto& recoil = hist.jet.histograms.at("Recoil");
+        auto& jetHist = hist.jetHistograms.at(r);
+        auto& inclusive = jetHist.histograms.at("Inclusive");
+        auto& kinematic = jetHist.histograms.at("Kinematic");
+        auto& cleaned = jetHist.histograms.at("LeptonCleaning");
+        auto& recoil = jetHist.histograms.at("Recoil");
 
         int nKinematic = 0;
         int nCleaned = 0;
@@ -852,7 +860,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         cleaned.h_njet.Fill(nCleaned);
         recoil.h_njet.Fill(nRecoil);
         if (nRecoil > 0)
-          hist.jet.zAfterRecoil.fill(Z);
+          jetHist.zAfterRecoil.fill(Z);
       }
     }
   }
@@ -897,7 +905,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       stageDir->cd();
 
       if (stage=="JetSelection" && !jets.empty()){
-        for (auto& [r, jet] : hist.jetHistograms) {
+        for (auto& [r, jetHist] : hist.jetHistograms) {
           stageDir->mkdir(Form("R0%d", r))->cd();
           jetHist.zAfterRecoil.write();
         }
