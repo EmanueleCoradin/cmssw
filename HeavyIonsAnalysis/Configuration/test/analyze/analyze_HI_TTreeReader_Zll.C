@@ -13,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -316,7 +317,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   // Cumulative jet selection stages
   const std::vector<std::string> jetStages = {
-      "Inclusive", "Kinematic", "LeptonCleaning", "Recoil"
+      "Inclusive", "Kinematic", "LeptonCleaning", "Recoil", "LeadingRecoil", "SubLeadingRecoil"
   };
 
   // ============================================================
@@ -801,6 +802,31 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // Jet selection and Z + recoil jet distributions
       // ------------------------------------------------------------
       // Jet distributions conditional on the selected dilepton event.
+
+      const auto getJetObservables = [&](const JetCollection& jet, int i) {
+        const auto rawpt = (*jet.rawpt)[i];
+        const auto pt    = (*jet.pt)[i];
+        const auto eta   = (*jet.eta)[i];
+        const auto phi   = (*jet.phi)[i];
+
+        TLorentzVector jetP4;
+        jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
+
+        const auto deltaR_Zj = Z.DeltaR(jetP4);
+        const auto deltaPhi_Zj = std::abs(Z.DeltaPhi(jetP4));
+        const auto minDeltaR = std::min(lMinus.DeltaR(jetP4), lPlus.DeltaR(jetP4));
+
+        return std::make_tuple(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+      };
+
+      const auto fillRankedJet = [&](JetHistograms& h, const JetCollection& jet,int i) {
+        if (i == -1)
+          return;
+
+        const auto [rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR] = getJetObservables(jet, i);
+        h.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+      };
+
       for (auto& [r, jet] : jets) {
         const auto nref = **jet.nref;
         if (nref < 0)
@@ -811,55 +837,65 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         auto& kinematic = jetHist.histograms.at("Kinematic");
         auto& cleaned = jetHist.histograms.at("LeptonCleaning");
         auto& recoil = jetHist.histograms.at("Recoil");
+        auto& leadingRecoil = jetHist.histograms.at("LeadingRecoil");
+        auto& subLeadingRecoil = jetHist.histograms.at("SubLeadingRecoil");
 
         int nKinematic = 0;
         int nCleaned = 0;
         int nRecoil = 0;
+        
+        int iLeading = -1;
+        int iLeadingRecoil = -1;
+        int iSubleadingRecoil = -1;
 
         for (auto i = 0; i < nref; ++i) {
-          const auto rawpt = (*jet.rawpt)[i];
-          const auto pt    = (*jet.pt)[i];
-          const auto eta   = (*jet.eta)[i];
-          const auto phi   = (*jet.phi)[i];
-
-          TLorentzVector jetP4;
-          jetP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
-
-          const auto deltaR_Zj = Z.DeltaR(jetP4);
-          const auto deltaPhi_Zj = std::abs(Z.DeltaPhi(jetP4));
-          const auto minDeltaR = std::min(
-              lMinus.DeltaR(jetP4),
-              lPlus.DeltaR(jetP4));
-
           // Inclusive: all stored jets.
-          inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          fillRankedJet(inclusive, jet, i);
 
           // Kinematic selection: use stored PAT pt for now.
           // Analysis-level JEC and JER will precede this cut when introduced.
           if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
             continue;
           ++nKinematic;
-          kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          fillRankedJet(kinematic, jet, i);
 
           // Lepton-jet cleaning (both leptons).
           if (minDeltaR < leptonJetDeltaRMin)
             continue;
           ++nCleaned;
-          cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          fillRankedJet(cleaned, jet, i);
+
+          if (iLeading==-1 || pt > (*jet.pt)[iLeading] ){
+            iLeading = i;
+          }
 
           // Recoil selection.
           if (deltaPhi_Zj <= recoilDeltaPhiMin)
             continue;
           ++nRecoil;
-          recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
-        }
+          fillRankedJet(recoil, jeet, i); 
 
-        // Fill once per selected dilepton event, including zero surviving jets.
+          if (iLeadingRecoil == -1 || pt > (*jet.pt)[iLeadingRecoil]) {
+            iSubleadingRecoil = iLeadingRecoil;
+            iLeadingRecoil = i;
+          }
+          else if (iSubleadingRecoil == -1 || pt > (*jet.pt)[iSubleadingRecoil]) {
+            iSubleadingRecoil = i;
+          }
+        }
+        // Fill the leading and subleading jet histograms.
+        fillRankedJet(leading, iLeading);
+        fillRankedJet(leadingRecoil, iLeadingRecoil);
+        fillRankedJet(subleadingRecoil, iSubleadingRecoil);
+
+        // Fill event-level jet multiplicities.
         inclusive.h_njet.Fill(nref);
         kinematic.h_njet.Fill(nKinematic);
         cleaned.h_njet.Fill(nCleaned);
         recoil.h_njet.Fill(nRecoil);
-        if (nRecoil > 0)
+
+        // Final Z + leading recoil jet selection.
+        if (iLeadingRecoil != -1)
           jetHist.zAfterRecoil.fill(Z);
       }
     }
