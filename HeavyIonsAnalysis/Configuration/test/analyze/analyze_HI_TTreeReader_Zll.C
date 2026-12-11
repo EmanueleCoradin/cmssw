@@ -315,9 +315,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   constexpr auto leptonJetDeltaRMin = 0.2;
   const auto recoilDeltaPhiMin = 7.0 * TMath::Pi() / 8.0;
 
-  // Cumulative jet selection stages
+  // Cumulative jet selection stages and ranked jet categories
   const std::vector<std::string> jetStages = {
-      "Inclusive", "Kinematic", "LeptonCleaning", "Recoil", "LeadingRecoil", "SubLeadingRecoil"
+      "Inclusive", "Kinematic", "LeptonCleaning", "Leading",
+      "Recoil", "LeadingRecoil", "SubLeadingRecoil"
   };
 
   // ============================================================
@@ -819,7 +820,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         return std::make_tuple(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
       };
 
-      const auto fillRankedJet = [&](JetHistograms& h, const JetCollection& jet,int i) {
+      const auto fillRankedJet = [&](JetHistograms& h, const JetCollection& jet, int i) {
         if (i == -1)
           return;
 
@@ -836,6 +837,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         auto& inclusive = jetHist.histograms.at("Inclusive");
         auto& kinematic = jetHist.histograms.at("Kinematic");
         auto& cleaned = jetHist.histograms.at("LeptonCleaning");
+        auto& leading = jetHist.histograms.at("Leading");
         auto& recoil = jetHist.histograms.at("Recoil");
         auto& leadingRecoil = jetHist.histograms.at("LeadingRecoil");
         auto& subLeadingRecoil = jetHist.histograms.at("SubLeadingRecoil");
@@ -849,32 +851,35 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         int iSubleadingRecoil = -1;
 
         for (auto i = 0; i < nref; ++i) {
+          const auto [rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR] = getJetObservables(jet, i);
+
           // Inclusive: all stored jets.
-          fillRankedJet(inclusive, jet, i);
+          inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
           // Kinematic selection: use stored PAT pt for now.
           // Analysis-level JEC and JER will precede this cut when introduced.
           if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
             continue;
           ++nKinematic;
-          fillRankedJet(kinematic, jet, i);
+          kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
           // Lepton-jet cleaning (both leptons).
           if (minDeltaR < leptonJetDeltaRMin)
             continue;
           ++nCleaned;
-          fillRankedJet(cleaned, jet, i);
+          cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
-          if (iLeading==-1 || pt > (*jet.pt)[iLeading] ){
+          // Leading jet without a recoil requirement.
+          if (iLeading == -1 || pt > (*jet.pt)[iLeading])
             iLeading = i;
-          }
 
           // Recoil selection.
           if (deltaPhi_Zj <= recoilDeltaPhiMin)
             continue;
           ++nRecoil;
-          fillRankedJet(recoil, jeet, i); 
+          recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
 
+          // Leading and subleading recoil jets.
           if (iLeadingRecoil == -1 || pt > (*jet.pt)[iLeadingRecoil]) {
             iSubleadingRecoil = iLeadingRecoil;
             iLeadingRecoil = i;
@@ -883,16 +888,20 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
             iSubleadingRecoil = i;
           }
         }
-        // Fill the leading and subleading jet histograms.
-        fillRankedJet(leading, iLeading);
-        fillRankedJet(leadingRecoil, iLeadingRecoil);
-        fillRankedJet(subleadingRecoil, iSubleadingRecoil);
 
-        // Fill event-level jet multiplicities.
+        // Fill the leading and subleading jet histograms.
+        fillRankedJet(leading, jet, iLeading);
+        fillRankedJet(leadingRecoil, jet, iLeadingRecoil);
+        fillRankedJet(subLeadingRecoil, jet, iSubleadingRecoil);
+
+        // Fill event-level jet multiplicities, including absent ranked jets.
         inclusive.h_njet.Fill(nref);
         kinematic.h_njet.Fill(nKinematic);
         cleaned.h_njet.Fill(nCleaned);
+        leading.h_njet.Fill(iLeading != -1);
         recoil.h_njet.Fill(nRecoil);
+        leadingRecoil.h_njet.Fill(iLeadingRecoil != -1);
+        subLeadingRecoil.h_njet.Fill(iSubleadingRecoil != -1);
 
         // Final Z + leading recoil jet selection.
         if (iLeadingRecoil != -1)
