@@ -10,6 +10,7 @@
 
 #include "TCanvas.h"
 #include "TClass.h"
+#include "TColor.h"
 #include "TDirectory.h"
 #include "TFile.h"
 #include "TH1.h"
@@ -17,8 +18,15 @@
 #include "TLegend.h"
 #include "TKey.h"
 #include "TParameter.h"
+#include "tdrstyle.C"
 
 namespace zllstack {
+
+// Process colours follow the pinned Trieste Zmm stack.
+constexpr const char* dyColor = "#e42536";
+constexpr const char* ttColor = "#5790fc";
+constexpr const char* dibosonColor = "#9c9ca1";
+constexpr const char* otherColor = "#f89c20";
 
 // Discover yield histograms from data, using full ROOT object paths.
 void collectHistograms(TDirectory* directory,
@@ -118,17 +126,22 @@ void printMassYields(const TH1& data, const TH1& mc, const std::string& path) {
 
 void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
   h_data->SetMarkerStyle(20);
+  h_data->SetMarkerSize(1.0);
   h_data->SetMarkerColor(kBlack);
   h_data->SetLineColor(kBlack);
 
-  h_mc->SetFillColor(kAzure - 9);
-  h_mc->SetLineColor(kBlack);
+  h_mc->SetFillColor(TColor::GetColor(dyColor));
+  h_mc->SetFillStyle(1001);
+  h_mc->SetLineColor(h_mc->GetFillColor());
 
   THStack stack("stack", "");
   stack.Add(h_mc);
 
-  TLegend legend(0.65, 0.75, 0.88, 0.88);
+  TLegend legend(0.70, 0.75, 0.95, 0.88);
   legend.SetBorderSize(0);
+  legend.SetFillStyle(0);
+  legend.SetTextFont(42);
+  legend.SetTextSize(0.035);
   legend.AddEntry(h_data, "Data", "lep");
   legend.AddEntry(h_mc, "DY", "f");
 
@@ -167,6 +180,8 @@ void h_stack_Zll(const char* dataFileName,
                  double nuclearScaling,
                  const char* outputFileName = "stack_plots.root") {
   using namespace zllstack;
+  setTDRStyle();
+  gStyle->SetErrorX(0.0);
 
   TFile dataFile(dataFileName, "READ");
   TFile mcFile(mcFileName, "READ");
