@@ -1,18 +1,77 @@
 // Preliminary absolute-normalized Data/DY comparisons for the Zll analyzer.
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "TCanvas.h"
+#include "TClass.h"
+#include "TDirectory.h"
 #include "TFile.h"
 #include "TH1.h"
 #include "THStack.h"
 #include "TLegend.h"
+#include "TKey.h"
 #include "TParameter.h"
 
 namespace zllstack {
+
+// Discover yield histograms from data, using full ROOT object paths.
+void collectHistograms(TDirectory* directory,
+                       const std::string& prefix,
+                       std::vector<std::string>& histPaths) {
+  TIter next(directory->GetListOfKeys());
+  std::set<std::string> visited;
+
+  while (auto* key = static_cast<TKey*>(next())) {
+    const std::string name = key->GetName();
+    if (!visited.insert(name).second)
+      continue;
+
+    // Normalization metadata and WP efficiencies are not yield histograms.
+    if (name == "Metadata" || name == "Efficiency")
+      continue;
+
+    const std::string path = prefix.empty() ? name : prefix + "/" + name;
+    auto* cls = TClass::GetClass(key->GetClassName());
+    if (!cls)
+      continue;
+
+    if (cls->InheritsFrom(TDirectory::Class())) {
+      auto* subdir = directory->GetDirectory(name.c_str());
+      if (!subdir)
+        throw std::runtime_error("Cannot read directory: " + path);
+      collectHistograms(subdir, path, histPaths);
+    } else if (cls->InheritsFrom(TH1::Class())) {
+      auto* hist = directory->Get<TH1>(name.c_str());
+      if (hist && hist->GetDimension() == 1)
+        histPaths.push_back(path);
+    }
+  }
+}
+
+// Create each parent directory explicitly, including nested stages/radii.
+TDirectory* getOutputDirectory(TDirectory* root, const std::string& histPath) {
+  auto* directory = root;
+  std::size_t start = 0;
+  auto slash = histPath.find('/');
+  while (slash != std::string::npos) {
+    const auto name = histPath.substr(start, slash - start);
+    auto* child = directory->GetDirectory(name.c_str());
+    if (!child)
+      child = directory->mkdir(name.c_str());
+    if (!child)
+      throw std::runtime_error("Cannot create output directory: " + histPath.substr(0, slash));
+    directory = child;
+    start = slash + 1;
+    slash = histPath.find('/', start);
+  }
+  return directory;
+}
 
 bool compatibleBinning(const TH1& data, const TH1& mc) {
   if (data.GetDimension() != 1 || mc.GetDimension() != 1 ||
@@ -57,7 +116,7 @@ void printMassYields(const TH1& data, const TH1& mc, const std::string& path) {
   }
 }
 
-void drawStack(TH1* h_data, TH1* h_mc, const char* outputPath) {
+void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
   h_data->SetMarkerStyle(20);
   h_data->SetMarkerColor(kBlack);
   h_data->SetLineColor(kBlack);
@@ -94,7 +153,9 @@ void drawStack(TH1* h_data, TH1* h_mc, const char* outputPath) {
   legend.Draw();
   canvas.Modified();
   canvas.Update();
-  canvas.SaveAs(outputPath);
+  TDirectory::TContext context(outputDir);
+  if (canvas.Write() <= 0)
+    throw std::runtime_error("Cannot write canvas: " + std::string(canvas.GetName()));
 }
 
 }  // namespace zllstack
@@ -103,7 +164,8 @@ void h_stack_Zll(const char* dataFileName,
                  const char* mcFileName,
                  double lumi_pb,
                  double xsec_pb,
-                 double nuclearScaling) {
+                 double nuclearScaling,
+                 const char* outputFileName = "stack_plots.root") {
   using namespace zllstack;
 
   TFile dataFile(dataFileName, "READ");
@@ -136,15 +198,50 @@ void h_stack_Zll(const char* dataFileName,
             << "Sum gen weights: " << sumGenWeights << "\n"
             << "MC scale factor: " << scale << std::endl;
 
-  const char* histPath = "Cen0_100/Z/LeptonSelection/h_mass_os";
-  auto* h_data = dataFile.Get<TH1>(histPath);
-  auto* h_mc = mcFile.Get<TH1>(histPath);
-  if (!h_data || !h_mc)
-    throw std::runtime_error("Missing input histogram");
-  if (!compatibleBinning(*h_data, *h_mc))
-    throw std::runtime_error("Incompatible histogram binning");
+  // Do not accidentally overwrite an input file with RECREATE.
+  const auto sameFile = [&](const char* input) {
+    std::error_code ec;
+    return std::string(input) == outputFileName ||
+           std::filesystem::equivalent(input, outputFileName, ec);
+  };
+  if (sameFile(dataFileName) || sameFile(mcFileName))
+    throw std::runtime_error("Output file must differ from both inputs");
 
-  h_mc->Scale(scale);
-  printMassYields(*h_data, *h_mc, histPath);
-  drawStack(h_data, h_mc, "stack_mass_os.pdf");
+  std::vector<std::string> histPaths;
+  collectHistograms(&dataFile, "", histPaths);
+  if (histPaths.empty())
+    throw std::runtime_error("No one-dimensional yield histograms found");
+
+  std::cout << "Discovered " << histPaths.size() << " histograms" << std::endl;
+
+  TFile outputFile(outputFileName, "RECREATE");
+  if (outputFile.IsZombie())
+    throw std::runtime_error("Cannot create output file");
+
+  unsigned int nPlots = 0;
+  for (const auto& histPath : histPaths) {
+    auto* h_data = dataFile.Get<TH1>(histPath.c_str());
+    auto* h_mc = mcFile.Get<TH1>(histPath.c_str());
+
+    if (!h_data || !h_mc) {
+      std::cerr << "WARNING: Missing histogram: " << histPath << std::endl;
+      continue;
+    }
+    if (!compatibleBinning(*h_data, *h_mc)) {
+      std::cerr << "WARNING: Incompatible binning: " << histPath << std::endl;
+      continue;
+    }
+
+    // One inclusive normalization factor for all centralities and stages.
+    h_mc->Scale(scale);
+    if (std::string(h_data->GetName()) == "h_mass_os")
+      printMassYields(*h_data, *h_mc, histPath);
+
+    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath));
+    ++nPlots;
+  }
+
+  outputFile.Close();
+  std::cout << "Produced " << nPlots << " / " << histPaths.size()
+            << " canvases in " << outputFileName << std::endl;
 }
