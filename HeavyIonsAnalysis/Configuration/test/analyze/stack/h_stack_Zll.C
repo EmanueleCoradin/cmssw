@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -14,10 +15,12 @@
 #include "TColor.h"
 #include "TDirectory.h"
 #include "TFile.h"
+#include "TGraphErrors.h"
 #include "TH1.h"
 #include "THStack.h"
 #include "TLegend.h"
 #include "TLatex.h"
+#include "TLine.h"
 #include "TList.h"
 #include "TNamed.h"
 #include "TObjString.h"
@@ -255,38 +258,148 @@ void drawStack(TH1* h_data,
   THStack stack("stack", "");
   stack.Add(h_mc);
 
-  TLegend legend(0.73, 0.77, 0.96, 0.89);
+  // The numerator errors and the MC statistical band are intentionally
+  // separate: the ratio point errors contain only the data uncertainty.
+  TGraphErrors mcBand;
+  mcBand.SetName("mcStatBand");
+  TGraphErrors ratioPoints;
+  ratioPoints.SetName("dataMCRatio");
+  TGraphErrors ratioBand;
+  ratioBand.SetName("mcRatioStatBand");
+
+  double yMax = 0.0;
+  double yMin = 0.0;
+  double ratioMax = 2.0;
+  double ratioMin = 0.0;
+  for (int i = 1; i <= h_data->GetNbinsX(); ++i) {
+    const auto x = h_data->GetXaxis()->GetBinCenter(i);
+    const auto dx = 0.5 * h_data->GetXaxis()->GetBinWidth(i);
+    const auto data = h_data->GetBinContent(i);
+    const auto mc = h_mc->GetBinContent(i);
+    const auto dataError = h_data->GetBinError(i);
+    const auto mcError = h_mc->GetBinError(i);
+
+    if (std::isfinite(data) && std::isfinite(dataError)) {
+      yMax = std::max(yMax, data + dataError);
+      yMin = std::min(yMin, data - dataError);
+    }
+    if (std::isfinite(mc) && std::isfinite(mcError)) {
+      yMax = std::max(yMax, mc + mcError);
+      yMin = std::min(yMin, mc - mcError);
+      const int n = mcBand.GetN();
+      mcBand.SetPoint(n, x, mc);
+      mcBand.SetPointError(n, dx, mcError);
+    }
+
+    // A non-positive signed MC yield does not define a useful ratio.
+    if (!std::isfinite(mc) || mc <= 0.0 || !std::isfinite(mcError))
+      continue;
+
+    const auto relativeMCError = mcError / mc;
+    if (std::isfinite(relativeMCError)) {
+      const int n = ratioBand.GetN();
+      ratioBand.SetPoint(n, x, 1.0);
+      ratioBand.SetPointError(n, dx, relativeMCError);
+      ratioMin = std::min(ratioMin, 1.0 - relativeMCError);
+      ratioMax = std::max(ratioMax, 1.0 + relativeMCError);
+    }
+
+    const auto ratio = data / mc;
+    const auto ratioError = dataError / mc;
+    if (!std::isfinite(ratio) || !std::isfinite(ratioError))
+      continue;
+    const int n = ratioPoints.GetN();
+    ratioPoints.SetPoint(n, x, ratio);
+    ratioPoints.SetPointError(n, 0.0, ratioError);
+    ratioMin = std::min(ratioMin, ratio - ratioError);
+    ratioMax = std::max(ratioMax, ratio + ratioError);
+  }
+
+  mcBand.SetFillColor(kGray + 2);
+  mcBand.SetFillStyle(3354);
+  mcBand.SetLineColor(kGray + 2);
+  ratioBand.SetFillColor(kGray);
+  ratioBand.SetFillStyle(1001);
+  ratioBand.SetLineColor(kGray);
+  ratioPoints.SetMarkerStyle(20);
+  ratioPoints.SetMarkerSize(0.8);
+  ratioPoints.SetMarkerColor(kBlack);
+  ratioPoints.SetLineColor(kBlack);
+
+  // Preserve the exact input binning, including variable bin widths.
+  auto ratioFrame = std::unique_ptr<TH1>(static_cast<TH1*>(h_data->Clone("ratioFrame")));
+  ratioFrame->SetDirectory(nullptr);
+  ratioFrame->Reset();
+  ratioFrame->SetStats(false);
+  ratioFrame->GetYaxis()->SetTitle("Data/MC");
+  ratioFrame->GetYaxis()->SetNdivisions(505);
+  ratioFrame->GetYaxis()->SetTitleSize(0.105);
+  ratioFrame->GetYaxis()->SetTitleOffset(0.55);
+  ratioFrame->GetYaxis()->SetLabelSize(0.085);
+  ratioFrame->GetXaxis()->SetTitleSize(0.11);
+  ratioFrame->GetXaxis()->SetLabelSize(0.09);
+  ratioFrame->GetXaxis()->SetTitleOffset(1.05);
+  ratioFrame->SetMinimum(ratioMin < 0.0 ? 1.10 * ratioMin : 0.0);
+  ratioFrame->SetMaximum(ratioMax > 2.0 ? 1.10 * ratioMax : 2.0);
+
+  TLine unity(h_data->GetXaxis()->GetXmin(), 1.0,
+              h_data->GetXaxis()->GetXmax(), 1.0);
+  unity.SetLineStyle(2);
+  unity.SetLineColor(kBlack);
+
+  TLegend legend(0.73, 0.74, 0.96, 0.89);
   legend.SetBorderSize(0);
   legend.SetFillStyle(0);
   legend.SetTextFont(42);
   legend.SetTextSize(0.035);
   legend.AddEntry(h_data, "Data", "lep");
   legend.AddEntry(h_mc, "DY", "f");
+  legend.AddEntry(&mcBand, "MC stat.", "f");
 
-  TCanvas canvas(h_data->GetName(), "", 800, 700);
-  canvas.SetTopMargin(0.09);
+  TCanvas canvas(h_data->GetName(), "", 800, 850);
+  TPad upper("upper", "", 0.0, 0.30, 1.0, 1.0);
+  TPad lower("lower", "", 0.0, 0.0, 1.0, 0.30);
+  upper.SetLeftMargin(0.16);
+  upper.SetRightMargin(0.035);
+  upper.SetTopMargin(0.09);
+  upper.SetBottomMargin(0.025);
+  lower.SetLeftMargin(upper.GetLeftMargin());
+  lower.SetRightMargin(upper.GetRightMargin());
+  lower.SetTopMargin(0.025);
+  lower.SetBottomMargin(0.32);
+  upper.Draw();
+  lower.Draw();
+
+  upper.cd();
   stack.Draw("HIST");
-  stack.GetXaxis()->SetTitle(h_data->GetXaxis()->GetTitle());
+  stack.GetXaxis()->SetTitle("");
+  stack.GetXaxis()->SetLabelSize(0.0);
   stack.GetYaxis()->SetTitle(h_data->GetYaxis()->GetTitle());
 
-  // Include negative weighted bins and the data statistical errors.
-  double yMax = 0.0;
-  double yMin = 0.0;
-  for (int i = 1; i <= h_data->GetNbinsX(); ++i) {
-    yMax = std::max({yMax, h_data->GetBinContent(i) + h_data->GetBinError(i),
-                     h_mc->GetBinContent(i)});
-    yMin = std::min({yMin, h_data->GetBinContent(i) - h_data->GetBinError(i),
-                     h_mc->GetBinContent(i)});
-  }
   // Reserve vertical space above the distributions for the full selection list.
   const double headroom = selections.empty() ? 1.3 : 1.0 / (1.0 - std::min(0.55, 0.18 + 0.045 * selections.size()));
   stack.SetMaximum(yMax > 0.0 ? headroom * yMax : 1.0);
   stack.SetMinimum(1.15 * yMin);
 
+  if (mcBand.GetN() > 0)
+    mcBand.Draw("2 SAME");
   h_data->Draw("E1 SAME");
   legend.Draw();
-  drawAnnotations(canvas, label, selections);
-  canvas.RedrawAxis();
+  drawAnnotations(upper, label, selections);
+  upper.RedrawAxis();
+
+  lower.cd();
+  ratioFrame->Draw("AXIS");
+  if (ratioBand.GetN() > 0)
+    ratioBand.Draw("2 SAME");
+  unity.Draw("SAME");
+  if (ratioPoints.GetN() > 0)
+    ratioPoints.Draw("P SAME");
+  lower.RedrawAxis();
+
+  canvas.cd();
+  upper.Modified();
+  lower.Modified();
   canvas.Modified();
   canvas.Update();
   TDirectory::TContext context(outputDir);
@@ -398,6 +511,14 @@ void h_stack_Zll(const char* dataFileName,
     // Older files remain readable, but no unverified cuts are asserted.
     const SelectionList selections =
         dataSelections && mcSelections ? *dataSelections : SelectionList{};
+
+    // Signed generator weights require the stored sum of squared weights.
+    // ROOT cannot reconstruct those variances from the bin contents alone.
+    if (h_mc->GetSumw2N() == 0) {
+      std::cerr << "WARNING: Missing MC Sumw2; skipping histogram: "
+                << histPath << std::endl;
+      continue;
+    }
 
     // One inclusive normalization factor for all centralities and stages.
     h_mc->Scale(scale);
