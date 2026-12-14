@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,12 @@
 #include "TH1.h"
 #include "THStack.h"
 #include "TLegend.h"
+#include "TLatex.h"
+#include "TList.h"
+#include "TNamed.h"
+#include "TObjString.h"
+#include "TPad.h"
+#include "TString.h"
 #include "TKey.h"
 #include "TParameter.h"
 #include "tdrstyle.C"
@@ -81,6 +88,113 @@ TDirectory* getOutputDirectory(TDirectory* root, const std::string& histPath) {
   return directory;
 }
 
+// Configuration metadata is optional for analysis files predating its introduction.
+std::string readMetadata(TFile& file, const char* name) {
+  const auto path = std::string("Metadata/") + name;
+  auto* value = file.Get<TNamed>(path.c_str());
+  return value ? value->GetTitle() : "";
+}
+
+std::string collisionLabel(TFile& dataFile, double lumi_pb) {
+  const auto system = readMetadata(dataFile, "collisionSystem");
+  const auto* energy = dataFile.Get<TParameter<double>>("Metadata/collisionEnergyTeV");
+  const auto lumi = system == "PbPb"
+      ? TString::Format("%.3g nb^{-1}", lumi_pb * 1000.0)
+      : TString::Format("%.3g pb^{-1}", lumi_pb);
+  std::string label = system.empty() ? "" : system + " ";
+  label += lumi.Data();
+  if (energy && std::isfinite(energy->GetVal()) && energy->GetVal() > 0.0)
+    label += TString::Format(" (%.3g TeV)", energy->GetVal()).Data();
+  return label;
+}
+
+void checkConfiguration(TFile& dataFile, TFile& mcFile) {
+  bool missingMetadata = false;
+  for (const auto* key : {"collisionType", "collisionSystem", "leptonChannel"}) {
+    const auto dataValue = readMetadata(dataFile, key);
+    const auto mcValue = readMetadata(mcFile, key);
+    if (dataValue.empty() || mcValue.empty()) {
+      missingMetadata = true;
+      continue;
+    }
+    if (dataValue != mcValue)
+      throw std::runtime_error(std::string("Incompatible analysis metadata: ") + key);
+  }
+
+  const auto* dataEnergy = dataFile.Get<TParameter<double>>("Metadata/collisionEnergyTeV");
+  const auto* mcEnergy = mcFile.Get<TParameter<double>>("Metadata/collisionEnergyTeV");
+  if (dataEnergy && mcEnergy && dataEnergy->GetVal() != mcEnergy->GetVal())
+    throw std::runtime_error("Incompatible collision energies");
+
+  const auto* dataCorrection = dataFile.Get<TParameter<int>>("Metadata/correctedElectrons");
+  const auto* mcCorrection = mcFile.Get<TParameter<int>>("Metadata/correctedElectrons");
+  if (dataCorrection && mcCorrection && dataCorrection->GetVal() != mcCorrection->GetVal())
+    throw std::runtime_error("Incompatible electron correction configurations");
+
+  const auto* dataFlag = dataFile.Get<TParameter<int>>("Metadata/isData");
+  const auto* mcFlag = mcFile.Get<TParameter<int>>("Metadata/isData");
+  if ((dataFlag && !dataFlag->GetVal()) || (mcFlag && mcFlag->GetVal()))
+    throw std::runtime_error("Input metadata does not match the Data/MC file roles");
+
+  if (missingMetadata)
+    std::cerr << "WARNING: Missing global configuration metadata; "
+                 "only available metadata will be used" << std::endl;
+}
+
+using SelectionList = std::vector<std::string>;
+
+std::optional<SelectionList> readSelections(TFile& file, const std::string& directory) {
+  const auto path = directory.empty() ? "Selections" : directory + "/Selections";
+  auto* list = file.Get<TList>(path.c_str());
+  if (!list)
+    return std::nullopt;
+
+  SelectionList selections;
+  TIter next(list);
+  while (auto* object = next()) {
+    auto* text = dynamic_cast<TObjString*>(object);
+    if (!text)
+      throw std::runtime_error("Invalid selection metadata at " + path);
+    selections.emplace_back(text->GetString().Data());
+  }
+  return selections;
+}
+
+void drawAnnotations(TPad& pad,
+                     const std::string& label,
+                     const SelectionList& selections) {
+  const double left = pad.GetLeftMargin();
+  const double right = 1.0 - pad.GetRightMargin();
+  const double top = 1.0 - pad.GetTopMargin();
+
+  TLatex text;
+  text.SetNDC();
+  text.SetTextColor(kBlack);
+  text.SetTextAlign(11);
+  text.SetTextFont(61);
+  text.SetTextSize(0.048);
+  text.DrawLatexNDC(left, top + 0.018, "CMS");
+
+  text.SetTextFont(52);
+  text.SetTextSize(0.031);
+  text.DrawLatexNDC(left + 0.115, top + 0.018, "Work in progress");
+
+  text.SetTextAlign(31);
+  text.SetTextFont(42);
+  text.SetTextSize(0.034);
+  text.DrawLatexNDC(right, top + 0.018, label.c_str());
+
+  // Show the entire ordered list; no physics cuts are inferred from the path.
+  text.SetTextAlign(13);
+  const double spacing = std::min(0.035, 0.32 / std::max<std::size_t>(1, selections.size()));
+  text.SetTextSize(0.82 * spacing);
+  double y = top - 0.025;
+  for (const auto& selection : selections) {
+    text.DrawLatexNDC(left + 0.025, y, selection.c_str());
+    y -= spacing;
+  }
+}
+
 bool compatibleBinning(const TH1& data, const TH1& mc) {
   if (data.GetDimension() != 1 || mc.GetDimension() != 1 ||
       data.GetNbinsX() != mc.GetNbinsX())
@@ -124,7 +238,11 @@ void printMassYields(const TH1& data, const TH1& mc, const std::string& path) {
   }
 }
 
-void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
+void drawStack(TH1* h_data,
+               TH1* h_mc,
+               TDirectory* outputDir,
+               const std::string& label,
+               const SelectionList& selections) {
   h_data->SetMarkerStyle(20);
   h_data->SetMarkerSize(1.0);
   h_data->SetMarkerColor(kBlack);
@@ -137,7 +255,7 @@ void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
   THStack stack("stack", "");
   stack.Add(h_mc);
 
-  TLegend legend(0.70, 0.75, 0.95, 0.88);
+  TLegend legend(0.73, 0.77, 0.96, 0.89);
   legend.SetBorderSize(0);
   legend.SetFillStyle(0);
   legend.SetTextFont(42);
@@ -146,6 +264,7 @@ void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
   legend.AddEntry(h_mc, "DY", "f");
 
   TCanvas canvas(h_data->GetName(), "", 800, 700);
+  canvas.SetTopMargin(0.09);
   stack.Draw("HIST");
   stack.GetXaxis()->SetTitle(h_data->GetXaxis()->GetTitle());
   stack.GetYaxis()->SetTitle(h_data->GetYaxis()->GetTitle());
@@ -159,11 +278,15 @@ void drawStack(TH1* h_data, TH1* h_mc, TDirectory* outputDir) {
     yMin = std::min({yMin, h_data->GetBinContent(i) - h_data->GetBinError(i),
                      h_mc->GetBinContent(i)});
   }
-  stack.SetMaximum(yMax > 0.0 ? 1.3 * yMax : 1.0);
+  // Reserve vertical space above the distributions for the full selection list.
+  const double headroom = selections.empty() ? 1.3 : 1.0 / (1.0 - std::min(0.55, 0.18 + 0.045 * selections.size()));
+  stack.SetMaximum(yMax > 0.0 ? headroom * yMax : 1.0);
   stack.SetMinimum(1.15 * yMin);
 
   h_data->Draw("E1 SAME");
   legend.Draw();
+  drawAnnotations(canvas, label, selections);
+  canvas.RedrawAxis();
   canvas.Modified();
   canvas.Update();
   TDirectory::TContext context(outputDir);
@@ -187,6 +310,7 @@ void h_stack_Zll(const char* dataFileName,
   TFile mcFile(mcFileName, "READ");
   if (dataFile.IsZombie() || mcFile.IsZombie())
     throw std::runtime_error("Cannot open input files");
+  checkConfiguration(dataFile, mcFile);
 
   // Absolute normalization: lumi in pb^-1, NN cross section in pb.
   // Keep the generator-weight denominator inclusive.
@@ -233,6 +357,10 @@ void h_stack_Zll(const char* dataFileName,
   if (outputFile.IsZombie())
     throw std::runtime_error("Cannot create output file");
 
+  const auto label = collisionLabel(dataFile, lumi_pb);
+  bool warnedMissingSelections = false;
+  std::set<std::string> incompatibleSelections;
+
   unsigned int nPlots = 0;
   for (const auto& histPath : histPaths) {
     auto* h_data = dataFile.Get<TH1>(histPath.c_str());
@@ -247,12 +375,36 @@ void h_stack_Zll(const char* dataFileName,
       continue;
     }
 
+    const auto slash = histPath.find_last_of('/');
+    const auto directory = slash == std::string::npos ? "" : histPath.substr(0, slash);
+    if (incompatibleSelections.count(directory))
+      continue;
+
+    const auto dataSelections = readSelections(dataFile, directory);
+    const auto mcSelections = readSelections(mcFile, directory);
+    if (dataSelections && mcSelections && *dataSelections != *mcSelections) {
+      std::cerr << "WARNING: Incompatible selections; skipping directory: "
+                << directory << std::endl;
+      incompatibleSelections.insert(directory);
+      continue;
+    }
+    if ((!dataSelections || !mcSelections) && !warnedMissingSelections) {
+      std::cerr << "WARNING: Missing selection metadata; cannot verify all selection lists"
+                << std::endl;
+      warnedMissingSelections = true;
+    }
+
+    // Only show selections that are known to be shared by both samples.
+    // Older files remain readable, but no unverified cuts are asserted.
+    const SelectionList selections =
+        dataSelections && mcSelections ? *dataSelections : SelectionList{};
+
     // One inclusive normalization factor for all centralities and stages.
     h_mc->Scale(scale);
     if (std::string(h_data->GetName()) == "h_mass_os")
       printMassYields(*h_data, *h_mc, histPath);
 
-    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath));
+    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath), label, selections);
     ++nPlots;
   }
 
