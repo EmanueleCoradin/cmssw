@@ -24,6 +24,7 @@
 #include "TH2D.h"
 #include "TLorentzVector.h"
 #include "TMath.h"
+#include "TNamed.h"
 #include "TParameter.h"
 #include "TString.h"
 #include "TTree.h"
@@ -1015,12 +1016,27 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (output.IsZombie())
     throw std::runtime_error("Cannot create inclusive output file");
 
-  // Sample normalization information, written once per output file.
+  // Sample normalization and analysis configuration, written once per output file.
   auto* metadataDir = output.mkdir("Metadata");
   if (!metadataDir)
     throw std::runtime_error("Cannot create normalization metadata directory");
   metadataDir->cd();
   normalization.write();
+
+  // Configuration describes the actual analyzer input, not upstream foresting cuts.
+  TNamed("collisionType", collision_type).Write();
+  TNamed("collisionSystem", isPbPb ? "PbPb" : "pp").Write();
+  // Only assign an energy for collision configurations with a known value.
+  if (collision_name == "PbPb23" || collision_name == "PbPb24" ||
+      collision_name == "ppref24")
+    TParameter<double>("collisionEnergyTeV", 5.36).Write();
+  TNamed("sampleName", sample_name).Write();
+  TNamed("leptonChannel", lepton.c_str()).Write();
+  TParameter<int>("isData", isData).Write();
+  TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
+  TNamed("leptonTree", leptonTree).Write();
+  TNamed("inputFileList", input_file_list.c_str()).Write();
+  TNamed("eventWeight", isData ? "unit" : "generator weight").Write();
   output.cd();
 
   for (auto& [cenStage, hist] : centralityHistograms) {
