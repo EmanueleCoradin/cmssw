@@ -2,7 +2,7 @@
 // Incremental development based on the original Trieste Z -> mu mu analysis.
 // Authors: Emanuele Coradin, Raffaele Delli Gatti
 // Reference: cms-ts/cmssw at 24818506602796f751e8665cd31aca601e06f1cb
-// Currently produces unweighted dilepton and cumulative jet selection diagnostics.
+// Produces generator-weighted dilepton and jet selection diagnostics.
 // The original full dimuon analysis is preserved in analyze_HI_TTreeReader_ZMM.C.
 
 #include <algorithm>
@@ -813,7 +813,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         TLorentzVector p4;
         p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
         inclusiveLeptons.fill(p4, eventWeight);
-        if (passLeptonKinematics(p4, eventWeight)) {
+        if (passLeptonKinematics(p4)) {
           kinematicLeptons.fill(p4, eventWeight);
           ++nKinematicLeptons;
         }
@@ -940,7 +940,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           const auto [rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR] = getJetObservables(jet, i);
 
           // Inclusive: all stored jets.
-          inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          inclusive.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR, eventWeight);
 
           // Kinematic selection: use stored PAT pt for now.
           // Analysis-level JEC and JER will precede this cut when introduced.
@@ -1014,19 +1014,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TFile output(outputName, "RECREATE");
   if (output.IsZombie())
     throw std::runtime_error("Cannot create inclusive output file");
-  
+
+  // Sample normalization information, written once per output file.
+  auto* metadataDir = output.mkdir("Metadata");
+  if (!metadataDir)
+    throw std::runtime_error("Cannot create normalization metadata directory");
+  metadataDir->cd();
+  normalization.write();
+  output.cd();
+
   for (auto& [cenStage, hist] : centralityHistograms) {
     auto* centralityDir = output.mkdir(cenStage.c_str());
 
     // ------------------------------------------------------------
     // Event-level output
     // ------------------------------------------------------------
-
-    // Normalization Info
-    output.mkdir("Metadata")->cd();
-    normalization.write()
-    output.cd();
-
     if (isPbPb) {
       centralityDir->mkdir("Event")->cd();
       hist.h_avg_rho.Write();
@@ -1093,6 +1095,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           familyDir = efficiencyDir->mkdir(family);
 
         familyDir->cd();
+        wp.h_pass_eta.Write();
+        wp.h_pass_pt.Write();
         h_effic_eta.Write();
         h_effic_pt.Write();
       }
