@@ -22,9 +22,11 @@
 #include "TFile.h"
 #include "TH1D.h"
 #include "TH2D.h"
+#include "TList.h"
 #include "TLorentzVector.h"
 #include "TMath.h"
 #include "TNamed.h"
+#include "TObjString.h"
 #include "TParameter.h"
 #include "TString.h"
 #include "TTree.h"
@@ -37,6 +39,19 @@
 // ============================================================
 
 namespace zll {
+
+// Ordered descriptions of the analysis-level selections for a directory.
+using SelectionList = std::vector<std::string>;
+
+void writeSelections(const SelectionList& selections) {
+  TList list;
+  list.SetOwner(kTRUE);
+  for (const auto& selection : selections)
+    list.Add(new TObjString(selection.c_str()));
+
+  if (list.Write("Selections", TObject::kSingleKey) <= 0)
+    throw std::runtime_error("Cannot write selection metadata");
+}
 
 // ------------------------------------------------------------
 // Normalization set
@@ -1039,14 +1054,84 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TNamed("eventWeight", isData ? "unit" : "generator weight").Write();
   output.cd();
 
+  // Selection descriptions use the same thresholds as the event loop.
+  // Describe object categories separately from event requirements: in
+  // particular, multiplicity histograms include events with zero objects.
+  const SelectionList inclusiveLeptonSelections = {
+      "All reconstructed leptons"};
+  SelectionList leptonKinematicSelections = {
+      Form("p_{T}^{%s} > %g GeV", lepton_name.c_str(), leptonPtMin)};
+  if (isMuon)
+    leptonKinematicSelections.push_back(Form("|#eta^{#mu}| < %g", muonEtaMax));
+
+  const SelectionList osPairSelections = {
+      "Opposite-sign pair (highest p_{T} per charge)"};
+  auto selectedPairSelections = osPairSelections;
+  selectedPairSelections.insert(selectedPairSelections.end(),
+                                leptonKinematicSelections.begin(),
+                                leptonKinematicSelections.end());
+
+  const std::map<std::string, SelectionList> leptonSelections = {
+      {"Inclusive", inclusiveLeptonSelections},
+      {"Kinematic", leptonKinematicSelections},
+      {"PairSelection", selectedPairSelections}};
+  const std::map<std::string, SelectionList> zSelections = {
+      {"Inclusive", osPairSelections},
+      {"LeptonSelection", selectedPairSelections}};
+
+  auto jetKinematicSelections = selectedPairSelections;
+  jetKinematicSelections.push_back(Form("p_{T}^{jet} #geq %g GeV", jetPtMin));
+  jetKinematicSelections.push_back(Form("|#eta^{jet}| #leq %g", jetEtaMax));
+  auto jetCleanedSelections = jetKinematicSelections;
+  jetCleanedSelections.push_back(
+      Form("min #Delta R_{lj} #geq %g", leptonJetDeltaRMin));
+  auto jetLeadingSelections = jetCleanedSelections;
+  jetLeadingSelections.push_back("Jet category: leading (highest p_{T})");
+  auto jetRecoilSelections = jetCleanedSelections;
+  jetRecoilSelections.push_back(
+      Form("|#Delta#phi_{Zj}| > %g#pi", recoilDeltaPhiMin / TMath::Pi()));
+  auto jetLeadingRecoilSelections = jetRecoilSelections;
+  jetLeadingRecoilSelections.push_back("Jet category: leading recoil");
+  auto jetSubLeadingRecoilSelections = jetRecoilSelections;
+  jetSubLeadingRecoilSelections.push_back("Jet category: subleading recoil");
+
+  const std::map<std::string, SelectionList> jetSelections = {
+      {"Inclusive", selectedPairSelections},
+      {"Kinematic", jetKinematicSelections},
+      {"LeptonCleaning", jetCleanedSelections},
+      {"Leading", jetLeadingSelections},
+      {"Recoil", jetRecoilSelections},
+      {"LeadingRecoil", jetLeadingRecoilSelections},
+      {"SubLeadingRecoil", jetSubLeadingRecoilSelections}};
+
+  auto zJetSelections = jetRecoilSelections;
+  zJetSelections.push_back("At least one recoil jet");
+
   for (auto& [cenStage, hist] : centralityHistograms) {
     auto* centralityDir = output.mkdir(cenStage.c_str());
+
+    SelectionList centralitySelections;
+    if (isPbPb) {
+      const auto& [min, max] = activeCentralityStages.at(cenStage);
+      centralitySelections.push_back(Form("Centrality %d-%d%%", min, max));
+    }
+
+    // Repeat the complete selection list in each physics directory so that
+    // consumers do not need to reconstruct dependencies from the path.
+    const auto writeStageSelections = [&](const SelectionList& stageSelections, int r = 0) {
+      auto selections = centralitySelections;
+      if (r > 0)
+        selections.push_back(Form("anti-#it{k}_{T} PF jets, R = %.1f", r / 10.));
+      selections.insert(selections.end(), stageSelections.begin(), stageSelections.end());
+      writeSelections(selections);
+    };
 
     // ------------------------------------------------------------
     // Event-level output
     // ------------------------------------------------------------
     if (isPbPb) {
       centralityDir->mkdir("Event")->cd();
+      writeStageSelections(osPairSelections);
       hist.h_avg_rho.Write();
       hist.h_centrality.Write();
     }
@@ -1062,11 +1147,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       if (stage=="JetSelection" && !jets.empty()){
         for (auto& [r, jetHist] : hist.jetHistograms) {
           stageDir->mkdir(Form("R0%d", r))->cd();
+          writeStageSelections(zJetSelections, r);
           jetHist.zAfterRecoil.write();
         }
       }
-      else
+      else {
+        if (stage == "JetSelection")
+          writeStageSelections({"No jet collection available; histogram not filled"});
+        else
+          writeStageSelections(zSelections.at(stage));
         hist.zHistograms.at(stage).write();
+      }
     }
 
     // ------------------------------------------------------------
@@ -1075,6 +1166,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     auto* leptonDir = centralityDir->mkdir("Leptons");
     for (const auto& stage : leptonStages) {
       leptonDir->mkdir(stage.c_str())->cd();
+      writeStageSelections(leptonSelections.at(stage));
       hist.leptonHistograms.at(stage).write();
     }
 
@@ -1084,6 +1176,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (!isData) {
       auto* efficiencyDir = leptonDir->mkdir("Efficiency");
       efficiencyDir->cd();
+      const SelectionList wpSelections = {"Reconstructed leptons before kinematic and pair selections"};
+      writeStageSelections(wpSelections);
 
       hist.h_total_eta.Write();
       hist.h_total_pt.Write();
@@ -1107,8 +1201,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                             name.find("CutId") == 0 ? "CutId" : "TightID";
 
         auto* familyDir = efficiencyDir->GetDirectory(family);
-        if (!familyDir)
+        if (!familyDir) {
           familyDir = efficiencyDir->mkdir(family);
+          familyDir->cd();
+          writeStageSelections(wpSelections);
+        }
 
         familyDir->cd();
         wp.h_pass_eta.Write();
@@ -1129,6 +1226,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
         for (const auto& stage : jetStages) {
           radiusDir->mkdir(stage.c_str())->cd();
+          writeStageSelections(jetSelections.at(stage), r);
           jetHist.histograms.at(stage).write();
         }
       }
