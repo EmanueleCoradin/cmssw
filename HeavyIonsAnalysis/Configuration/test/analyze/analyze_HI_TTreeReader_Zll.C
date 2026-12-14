@@ -24,6 +24,7 @@
 #include "TH2D.h"
 #include "TLorentzVector.h"
 #include "TMath.h"
+#include "TParameter.h"
 #include "TString.h"
 #include "TTree.h"
 #include "TTreeReader.h"
@@ -35,6 +36,64 @@
 // ============================================================
 
 namespace zll {
+
+// ------------------------------------------------------------
+// Normalization set
+// ------------------------------------------------------------
+
+struct NormalizationInfo {
+  Long64_t nEvents = 0;
+  Long64_t nPositiveWeights = 0;
+  Long64_t nNegativeWeights = 0;
+  Long64_t nZeroWeights = 0;
+
+  double sumGenWeights = 0.0;
+  double sumGenWeights2 = 0.0;
+
+  TH1D h_gen_weight;
+
+  void book() {
+    h_gen_weight.SetDirectory(nullptr);
+    h_gen_weight.SetName("h_gen_weight");
+    h_gen_weight.SetTitle(";Generator weight;Events");
+    h_gen_weight.SetBins(400, -2.0, 2.0);
+    h_gen_weight.SetCanExtend(TH1::kXaxis);
+  }
+
+  void fill(double weight) {
+    if (!std::isfinite(weight))
+      throw std::runtime_error("Invalid generator weight");
+
+    ++nEvents;
+
+    sumGenWeights += weight;
+    sumGenWeights2 += weight * weight;
+
+    if (weight > 0)
+      ++nPositiveWeights;
+    else if (weight < 0)
+      ++nNegativeWeights;
+    else
+      ++nZeroWeights;
+    h_gen_weight.Fill(weight);
+  }
+
+  void write() const {
+    TParameter<Long64_t>("nEvents", nEvents).Write();
+    TParameter<Long64_t>("nPositiveWeights", nPositiveWeights).Write();
+    TParameter<Long64_t>("nNegativeWeights", nNegativeWeights).Write();
+    TParameter<Long64_t>("nZeroWeights", nZeroWeights).Write();
+
+    TParameter<double>("sumGenWeights", sumGenWeights).Write();
+    TParameter<double>("sumGenWeights2", sumGenWeights2).Write();
+
+    h_gen_weight.Write();
+  }
+};
+
+// ------------------------------------------------------------
+// Lepton set
+// ------------------------------------------------------------
 
 // Lepton working-point reader.
 struct WorkingPoint {
@@ -48,9 +107,6 @@ struct WorkingPointHistograms{
   TH1D h_pass_pt;
 };
 
-// ------------------------------------------------------------
-// Lepton histogram set
-// ------------------------------------------------------------
 // Single-lepton distributions, independent of the Z candidate selection.
 struct LeptonHistograms {
   TH1D h_nlepton;
@@ -80,10 +136,10 @@ struct LeptonHistograms {
     h_lepton_phi.SetBins(64, -TMath::Pi(), TMath::Pi());
   }
 
-  void fill(const TLorentzVector& p4) {
-    h_lepton_pt.Fill(p4.Pt());
-    h_lepton_eta.Fill(p4.Eta());
-    h_lepton_phi.Fill(p4.Phi());
+  void fill(const TLorentzVector& p4, double eventWeight) {
+    h_lepton_pt.Fill(p4.Pt(), eventWeight);
+    h_lepton_eta.Fill(p4.Eta(), eventWeight);
+    h_lepton_phi.Fill(p4.Phi(), eventWeight);
   }
 
   void write() {
@@ -126,11 +182,11 @@ struct ZHistograms {
     h_Z_phi_ll.SetBins(64, -TMath::Pi(), TMath::Pi());
   }
 
-  void fill(const TLorentzVector& Z) {
-    h_mass_os.Fill(Z.M());
-    h_Z_pt_ll.Fill(Z.Pt());
-    h_Z_eta_ll.Fill(Z.Eta());
-    h_Z_phi_ll.Fill(Z.Phi());
+  void fill(const TLorentzVector& Z, double eventWeight) {
+    h_mass_os.Fill(Z.M(), eventWeight);
+    h_Z_pt_ll.Fill(Z.Pt(), eventWeight);
+    h_Z_eta_ll.Fill(Z.Eta(), eventWeight);
+    h_Z_phi_ll.Fill(Z.Phi(), eventWeight);
   }
 
   void write() {
@@ -207,19 +263,19 @@ struct JetHistograms {
 
   // Fill one entry per jet. Multiplicity is filled once per event.
   void fill(float rawpt, float pt, float eta, double deltaR_Zj,
-            double deltaPhi_Zj, double minDeltaR) {
-    h_jet_rawpt.Fill(rawpt);
-    h_jet_pt.Fill(pt);
-    h_jet_eta.Fill(eta);
-    h_deltaR_Zj.Fill(deltaR_Zj);
-    h_deltaPhi_Zj.Fill(deltaPhi_Zj);
-    h_min_deltaR_lj.Fill(minDeltaR);
+            double deltaPhi_Zj, double minDeltaR, double eventWeight) {
+    h_jet_rawpt.Fill(rawpt, eventWeight);
+    h_jet_pt.Fill(pt, eventWeight);
+    h_jet_eta.Fill(eta, eventWeight);
+    h_deltaR_Zj.Fill(deltaR_Zj, eventWeight);
+    h_deltaPhi_Zj.Fill(deltaPhi_Zj, eventWeight);
+    h_min_deltaR_lj.Fill(minDeltaR, eventWeight);
 
     // Effective forest-level JEC (pt is the stored PAT momentum).
     if (rawpt > 0) {
       const auto c_forest = pt / rawpt;
-      h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest);
-      h2_jet_jec_factor_vs_eta.Fill(eta, c_forest);
+      h2_jet_jec_factor_vs_rawpt.Fill(rawpt, c_forest, eventWeight);
+      h2_jet_jec_factor_vs_eta.Fill(eta, c_forest, eventWeight);
     }
   }
 
@@ -276,7 +332,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false) {
   using namespace zll;
-
+  TH1::SetDefaultSumw2(true);
+                   
   // ============================================================
   // 1. Analysis configuration
   // ============================================================
@@ -349,6 +406,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const TString file_name = sample_name;
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
+  const auto needsHiTree = isPbPb || !isData;
 
   // Use a placeholder centrality for the pp case
   const auto activeCentralityStages = isPbPb ? centralityStages
@@ -407,12 +465,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       throw std::runtime_error("Missing lepton tree in " + path);
     if (isPbPb) {
       auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
-      auto* hiTree = file->Get<TTree>("hiEvtAnalyzer/HiTree");
 
       if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
         throw std::runtime_error("Missing or misaligned rho tree in " + path);
+    }
+    
+    if (needsHiTree){
+      auto* hiTree = file->Get<TTree>("hiEvtAnalyzer/HiTree");
+
       if (!hiTree || leptons->GetEntries() != hiTree->GetEntries())
         throw std::runtime_error("Missing or misaligned hi tree in " + path);
+      if (!isData && !hiTree->GetBranch("weight"))
+        throw std::runtime_error("Missing generator weight in " + path);
     }
 
     std::map<int, std::string> available;
@@ -458,18 +522,23 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Add the same ordered list of files to each chain.
   for (const auto& path : matched_files) {
     data.Add(TString(path + leptonTree));
-    if (isPbPb){
+    
+    if (isPbPb)
       hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t");
+    
+    if (needsHiTree)
       HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
-    }
+
     for (auto& [r, tree] : inclusiveJetTrees)
       tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
   }
 
-  if (isPbPb){
+  if (isPbPb)
     data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+  
+  if (needsHiTree)
     data.AddFriend(&HiTree, "HiTree");
-  }
+
   for (auto& [r, tree] : inclusiveJetTrees)
     data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
 
@@ -478,9 +547,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   if (isPbPb && hiFJRhoAnalyzerFinerBins.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/rho chain entry count mismatch");
-  if (isPbPb && HiTree.GetEntries() != total_events)
+  if (needsHiTree && HiTree.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/hi chain entry count mismatch");
-    for (auto& [r, tree] : inclusiveJetTrees) {
+  
+  for (auto& [r, tree] : inclusiveJetTrees) {
     if (tree->GetEntries() != total_events)
       throw std::runtime_error("Inclusive jet/lepton chain entry count mismatch for R0" + std::to_string(r));
   }
@@ -525,6 +595,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
     centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
   }
+
+  // ------------------------------------------------------------
+  // Generator event weight (MC only)
+  // ------------------------------------------------------------
+  std::unique_ptr<TTreeReaderValue<Float_t>> genWeightReader;
+
+  if (!isData)
+    genWeightReader = std::make_unique<TTreeReaderValue<Float_t>>(fReader, "HiTree.weight");
 
   // ------------------------------------------------------------
   // Lepton working-point readers (MC)
@@ -667,16 +745,24 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // 6. Event loop
   // ============================================================
 
-  Long64_t processed_events = 0;
+  NormalizationInfo normalization;
+  normalization.book();
+  
   while (fReader.Next()) {
-    ++processed_events;
+    // retrieve the normalization info
+    const auto genWeight = isData ? 1.0 : **genWeightReader;
+    normalization.fill(genWeight);
+
+    // Temporarily, the eventWeight corresponds to the genWeight
+    // In the future it will factor in also the MC corrections to match the data
+    const auto eventWeight = genWeight; 
 
     // retrieve the centrality bin (set to 0 if pp)
     const auto hiBin = isPbPb ? **centrality_bin : 0;
 
     if (isPbPb && (hiBin < 0 || hiBin >= 200)) {
       std::cerr << "WARNING: Invalid hiBin = " << hiBin
-                << " at event " << processed_events << std::endl;
+                << " at event " << normalization.nEvents << std::endl;
       continue;
     }
 
@@ -701,16 +787,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         }
 
         for (int i = 0; i < *nReco; ++i) {
-          hist.h_total_eta.Fill(recoEta[i]);
-          hist.h_total_pt.Fill(recoPt[i]);
+          hist.h_total_eta.Fill(recoEta[i], eventWeight);
+          hist.h_total_pt.Fill(recoPt[i], eventWeight);
 
           for (auto& [name, wp] : workingPoints) {
             // Electron flags are integers: only positive values pass.
             const auto passWP = isMuon ? (*wp.muon)[i] : (*wp.electron)[i] > 0;
             if (passWP) {
               auto& wpHist = hist.workingPointHistograms.at(name);
-              wpHist.h_pass_eta.Fill(recoEta[i]);
-              wpHist.h_pass_pt.Fill(recoPt[i]);
+              wpHist.h_pass_eta.Fill(recoEta[i], eventWeight);
+              wpHist.h_pass_pt.Fill(recoPt[i], eventWeight);
             }
           }
         }
@@ -726,14 +812,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       for (auto i = 0; i < *nReco; ++i) {
         TLorentzVector p4;
         p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
-        inclusiveLeptons.fill(p4);
-        if (passLeptonKinematics(p4)) {
-          kinematicLeptons.fill(p4);
+        inclusiveLeptons.fill(p4, eventWeight);
+        if (passLeptonKinematics(p4, eventWeight)) {
+          kinematicLeptons.fill(p4, eventWeight);
           ++nKinematicLeptons;
         }
       }
-      inclusiveLeptons.h_nlepton.Fill(*nReco);
-      kinematicLeptons.h_nlepton.Fill(nKinematicLeptons);
+      inclusiveLeptons.h_nlepton.Fill(*nReco, eventWeight);
+      kinematicLeptons.h_nlepton.Fill(nKinematicLeptons, eventWeight);
 
       // ------------------------------------------------------------
       // Opposite-sign dilepton reconstruction
@@ -761,9 +847,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // Event-level rho and centrality after OS pairing
       // ------------------------------------------------------------
       if(rho)
-        hist.h_avg_rho.Fill(computeAvgRho(rho.get()));
+        hist.h_avg_rho.Fill(computeAvgRho(rho.get()), eventWeight);
       if(centrality_bin)
-        hist.h_centrality.Fill(**centrality_bin / 2.0);
+        hist.h_centrality.Fill(**centrality_bin / 2.0, eventWeight);
 
       TLorentzVector lMinus, lPlus;
 
@@ -785,19 +871,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // ------------------------------------------------------------
       // Keep the original highest-pT OS pair, without changing its selection.
       const TLorentzVector Z = lMinus + lPlus;
-      hist.zHistograms.at("Inclusive").fill(Z);
+      hist.zHistograms.at("Inclusive").fill(Z, eventWeight);
 
       if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
         continue;
 
-      hist.zHistograms.at("LeptonSelection").fill(Z);
+      hist.zHistograms.at("LeptonSelection").fill(Z, eventWeight);
 
       // Preserve the original selected-pair lepton distributions separately
       // from the single-lepton diagnostic population.
       auto& pairLeptons = hist.leptonHistograms.at("PairSelection");
-      pairLeptons.fill(lMinus);
-      pairLeptons.fill(lPlus);
-      pairLeptons.h_nlepton.Fill(2);
+      pairLeptons.fill(lMinus, eventWeight);
+      pairLeptons.fill(lPlus, eventWeight);
+      pairLeptons.h_nlepton.Fill(2, eventWeight);
 
       // ------------------------------------------------------------
       // Jet selection and Z + recoil jet distributions
@@ -825,7 +911,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           return;
 
         const auto [rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR] = getJetObservables(jet, i);
-        h.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+        h.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR, eventWeight);
       };
 
       for (auto& [r, jet] : jets) {
@@ -861,13 +947,13 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           if (pt < jetPtMin || std::abs(eta) > jetEtaMax)
             continue;
           ++nKinematic;
-          kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          kinematic.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR, eventWeight);
 
           // Lepton-jet cleaning (both leptons).
           if (minDeltaR < leptonJetDeltaRMin)
             continue;
           ++nCleaned;
-          cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          cleaned.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR, eventWeight);
 
           // Leading jet without a recoil requirement.
           if (iLeading == -1 || pt > (*jet.pt)[iLeading])
@@ -877,7 +963,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           if (deltaPhi_Zj <= recoilDeltaPhiMin)
             continue;
           ++nRecoil;
-          recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR);
+          recoil.fill(rawpt, pt, eta, deltaR_Zj, deltaPhi_Zj, minDeltaR, eventWeight);
 
           // Leading and subleading recoil jets.
           if (iLeadingRecoil == -1 || pt > (*jet.pt)[iLeadingRecoil]) {
@@ -895,17 +981,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         fillRankedJet(subLeadingRecoil, jet, iSubleadingRecoil);
 
         // Fill event-level jet multiplicities, including absent ranked jets.
-        inclusive.h_njet.Fill(nref);
-        kinematic.h_njet.Fill(nKinematic);
-        cleaned.h_njet.Fill(nCleaned);
-        leading.h_njet.Fill(iLeading != -1);
-        recoil.h_njet.Fill(nRecoil);
-        leadingRecoil.h_njet.Fill(iLeadingRecoil != -1);
-        subLeadingRecoil.h_njet.Fill(iSubleadingRecoil != -1);
+        inclusive.h_njet.Fill(nref, eventWeight);
+        kinematic.h_njet.Fill(nKinematic, eventWeight);
+        cleaned.h_njet.Fill(nCleaned, eventWeight);
+        leading.h_njet.Fill(iLeading != -1, eventWeight);
+        recoil.h_njet.Fill(nRecoil, eventWeight);
+        leadingRecoil.h_njet.Fill(iLeadingRecoil != -1, eventWeight);
+        subLeadingRecoil.h_njet.Fill(iSubleadingRecoil != -1, eventWeight);
 
         // Final Z + leading recoil jet selection.
         if (iLeadingRecoil != -1)
-          jetHist.zAfterRecoil.fill(Z);
+          jetHist.zAfterRecoil.fill(Z, eventWeight);
       }
     }
   }
@@ -914,7 +1000,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // ============================================================
 
   // Do not write partial histograms if a later file fails reader setup.
-  if (processed_events != total_events)
+  if (normalization.nEvents != total_events)
     throw std::runtime_error("Incomplete inclusive event loop");
 
   const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
@@ -935,6 +1021,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // ------------------------------------------------------------
     // Event-level output
     // ------------------------------------------------------------
+
+    // Normalization Info
+    output.mkdir("Metadata")->cd();
+    normalization.write()
+    output.cd();
+
     if (isPbPb) {
       centralityDir->mkdir("Event")->cd();
       hist.h_avg_rho.Write();
