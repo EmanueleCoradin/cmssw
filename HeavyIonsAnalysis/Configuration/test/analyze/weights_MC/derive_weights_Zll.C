@@ -6,9 +6,11 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "TFile.h"
 #include "TH1D.h"
+#include "TH3D.h"
 #include "TList.h"
 #include "TNamed.h"
 #include "TObjString.h"
@@ -102,9 +104,95 @@ double normalize(TH1D& h) {
   return total;
 }
 
+// 3. Apply the fixed rho lookup to the joint distribution.
+void checkAxis(const TAxis& a, const TAxis& b) {
+  if (a.GetNbins() != b.GetNbins())
+    throw std::runtime_error("Different joint histogram bin counts");
+  for (int i = 1; i <= a.GetNbins() + 1; ++i)
+    if (a.GetBinLowEdge(i) != b.GetBinLowEdge(i))
+      throw std::runtime_error("Different joint histogram bin edges");
+}
+
+std::unique_ptr<TH3D> reweightJoint(const TH3D& source, const TH1D& weights) {
+  if (source.GetSumw2N() == 0)
+    throw std::runtime_error("Missing joint histogram Sumw2");
+
+  auto corrected = std::unique_ptr<TH3D>(
+      static_cast<TH3D*>(source.Clone("h3_mc_rho_corrected")));
+  corrected->SetDirectory(nullptr);
+  const auto* rhoAxis = source.GetXaxis();
+  const auto* weightAxis = weights.GetXaxis();
+
+  // Allow the existing integer rebinning option only when the coarser
+  // weight edges coincide exactly with source edges.
+  if (rhoAxis->GetXmin() != weightAxis->GetXmin() ||
+      rhoAxis->GetXmax() != weightAxis->GetXmax())
+    throw std::runtime_error("Different joint histogram and rho weight ranges");
+  for (int i = 1; i <= weightAxis->GetNbins(); ++i) {
+    const double edge = weightAxis->GetBinLowEdge(i);
+    if (rhoAxis->GetBinLowEdge(rhoAxis->FindFixBin(edge)) != edge)
+      throw std::runtime_error("Rho weight edges must match source bin edges");
+  }
+
+  for (int ix = 0; ix <= source.GetNbinsX() + 1; ++ix) {
+    // Flow bins have their own weights; do not map them into regular bins.
+    const int iw = ix == 0 ? 0 :
+        ix == source.GetNbinsX() + 1 ? weights.GetNbinsX() + 1 :
+        weightAxis->FindFixBin(rhoAxis->GetBinCenter(ix));
+    const double w = weights.GetBinContent(iw);
+    if (!std::isfinite(w) || w < 0.0)
+      throw std::runtime_error("Invalid rho lookup weight");
+
+    for (int iy = 0; iy <= source.GetNbinsY() + 1; ++iy) {
+      for (int iz = 0; iz <= source.GetNbinsZ() + 1; ++iz) {
+        const int bin = source.GetBin(ix, iy, iz);
+        corrected->SetBinContent(bin, w * source.GetBinContent(bin));
+        // Equivalent to ROOT Scale on this rho slice. Treat the derived
+        // lookup as fixed; its uncertainty is not propagated here.
+        corrected->SetBinError(bin, std::abs(w) * source.GetBinError(bin));
+      }
+    }
+  }
+  corrected->ResetStats();
+  return corrected;
+}
+
+// Write unit-normalized projections with ROOT's usual error propagation.
+// Include all flow bins on the integrated axes.
+void writeClosureProjections(TH3D& h, const std::string& suffix) {
+  std::unique_ptr<TH1D> rho(h.ProjectionX(("h_rho_" + suffix).c_str(),
+      0, h.GetNbinsY() + 1, 0, h.GetNbinsZ() + 1, "e"));
+  rho->SetDirectory(nullptr);
+  std::unique_ptr<TH1D> vz(h.ProjectionY(("h_vz_" + suffix).c_str(),
+      0, h.GetNbinsX() + 1, 0, h.GetNbinsZ() + 1, "e"));
+  vz->SetDirectory(nullptr);
+  std::unique_ptr<TH1D> cen(h.ProjectionZ(("h_centrality_" + suffix).c_str(),
+      0, h.GetNbinsX() + 1, 0, h.GetNbinsY() + 1, "e"));
+  cen->SetDirectory(nullptr);
+
+  for (auto* hist : {rho.get(), vz.get(), cen.get()}) {
+    const double total = hist->Integral(0, hist->GetNbinsX() + 1);
+    if (!std::isfinite(total) || total <= 0.0)
+      throw std::runtime_error("Invalid closure projection integral");
+    // Unlike the weight denominator, diagnostic bins may have signed yields.
+    hist->Scale(1.0 / total);
+    hist->GetYaxis()->SetTitle("Fraction of events per bin");
+    hist->Write();
+  }
+
+  std::cout << "Centrality fractions (" << suffix << "):";
+  for (const auto& range : {std::pair<int, int>{0, 30}, {30, 80}, {80, 100}}) {
+    const int first = cen->GetXaxis()->FindFixBin(range.first);
+    const int last = cen->GetXaxis()->FindFixBin(range.second) - 1;
+    std::cout << " " << range.first << "-" << range.second << "%: "
+              << 100.0 * cen->Integral(first, last) << "%";
+  }
+  std::cout << std::endl;
+}
+
 }  // namespace zllweights
 
-// 3. Derive and store the rho correction.
+// 4. Derive and store the rho correction.
 //
 // rhoRebin must divide the original number of bins; the default preserves
 // the reference 50-bin rho axis. Flow bins remain separate and are included
@@ -201,7 +289,19 @@ void derive_weights_Zll(const char* dataFileName,
             << "Empty bins (unity placeholder): " << emptyBins << "\n"
             << "Zero-data bins (zero weight; review statistics): " << zeroWeights << std::endl;
 
-  // 4. Persist the weights, input shapes and derivation metadata.
+  // Evaluate closure in centrality and vz before any further forest access.
+  const auto jointPath = directory + "/h3_avg_rho_vs_vz_vs_centrality";
+  auto& dataJoint = require<TH3D>(dataFile, jointPath);
+  auto& mcJoint = require<TH3D>(mcFile, jointPath);
+  checkAxis(*dataJoint.GetXaxis(), *dataSource.GetXaxis());
+  checkAxis(*mcJoint.GetXaxis(), *mcSource.GetXaxis());
+  checkAxis(*dataJoint.GetYaxis(), *mcJoint.GetYaxis());
+  checkAxis(*dataJoint.GetZaxis(), *mcJoint.GetZaxis());
+  if (dataJoint.GetSumw2N() == 0)
+    throw std::runtime_error("Missing data joint histogram Sumw2");
+  auto correctedJoint = reweightJoint(mcJoint, *weights);
+
+  // 5. Persist the weights, input shapes, closure and derivation metadata.
   TFile output(outputFileName, "RECREATE");
   if (output.IsZombie())
     throw std::runtime_error("Cannot create rho weight file");
@@ -209,6 +309,16 @@ void derive_weights_Zll(const char* dataFileName,
   data->Write();
   mc->Write();
   weights->Write();
+
+  auto* closure = output.mkdir("Closure");
+  if (!closure)
+    throw std::runtime_error("Cannot create closure directory");
+  closure->cd();
+  correctedJoint->Write();
+  writeClosureProjections(dataJoint, "data");
+  writeClosureProjections(mcJoint, "mc_before");
+  writeClosureProjections(*correctedJoint, "mc_after");
+  output.cd();
 
   auto* meta = output.mkdir("Metadata");
   if (!meta)
@@ -221,6 +331,8 @@ void derive_weights_Zll(const char* dataFileName,
   TParameter<int>("correctedElectrons",
       require<TParameter<int>>(dataFile, "Metadata/correctedElectrons").GetVal()).Write();
   TNamed("sourceHistogram", histPath.c_str()).Write();
+  TNamed("closureSourceHistogram", jointPath.c_str()).Write();
+  TNamed("closureUncertainty", "ROOT Sumw2; fixed rho lookup, no weight uncertainty propagation").Write();
   TNamed("dataFile", dataFileName).Write();
   TNamed("mcFile", mcFileName).Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
