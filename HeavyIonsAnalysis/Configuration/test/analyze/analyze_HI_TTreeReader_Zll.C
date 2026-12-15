@@ -22,6 +22,7 @@
 #include "TFile.h"
 #include "TH1D.h"
 #include "TH2D.h"
+#include "TH3D.h"
 #include "TList.h"
 #include "TLorentzVector.h"
 #include "TMath.h"
@@ -184,6 +185,7 @@ struct ZHistograms {
   TH1D h_vz;
   TH2D h2_avg_rho_vs_centrality;
   TH2D h2_avg_rho_vs_vz;
+  TH3D h3_avg_rho_vs_vz_vs_centrality;
 
   void book(const std::string& label, bool isPbPb) {
     h_mass_os.SetDirectory(nullptr);
@@ -234,7 +236,7 @@ struct ZHistograms {
     h_vz.SetTitle(";v_{z} [cm];Events");
     h_vz.SetBins(nVzBins, vzMin, vzMax);
 
-    // Rho is the X axis of both joint distributions.
+    // Rho is the X axis of all joint distributions.
     h2_avg_rho_vs_centrality.SetDirectory(nullptr);
     h2_avg_rho_vs_centrality.SetName("h2_avg_rho_vs_centrality");
     h2_avg_rho_vs_centrality.SetTitle(";<#rho> [GeV];Centrality [%];Events");
@@ -245,6 +247,15 @@ struct ZHistograms {
     h2_avg_rho_vs_vz.SetName("h2_avg_rho_vs_vz");
     h2_avg_rho_vs_vz.SetTitle(";<#rho> [GeV];v_{z} [cm];Events");
     h2_avg_rho_vs_vz.SetBins(nRhoBins, rhoMin, rhoMax, nVzBins, vzMin, vzMax);
+
+    // Full joint distribution for closure after rho and vertex reweighting.
+    // Axis order: rho (X), vertex z (Y), centrality (Z).
+    h3_avg_rho_vs_vz_vs_centrality.SetDirectory(nullptr);
+    h3_avg_rho_vs_vz_vs_centrality.SetName("h3_avg_rho_vs_vz_vs_centrality");
+    h3_avg_rho_vs_vz_vs_centrality.SetTitle(";<#rho> [GeV];v_{z} [cm];Centrality [%]");
+    h3_avg_rho_vs_vz_vs_centrality.SetBins(nRhoBins, rhoMin, rhoMax,
+                                        nVzBins, vzMin, vzMax,
+                                        nCentralityBins, centralityMin, centralityMax);
   }
 
   void fill(const TLorentzVector& Z, double avgRho, double centrality,
@@ -260,6 +271,7 @@ struct ZHistograms {
       h_vz.Fill(vz, eventWeight);
       h2_avg_rho_vs_centrality.Fill(avgRho, centrality, eventWeight);
       h2_avg_rho_vs_vz.Fill(avgRho, vz, eventWeight);
+      h3_avg_rho_vs_vz_vs_centrality.Fill(avgRho, vz, centrality, eventWeight);
     }
   }
 
@@ -275,6 +287,7 @@ struct ZHistograms {
       h_vz.Write();
       h2_avg_rho_vs_centrality.Write();
       h2_avg_rho_vs_vz.Write();
+      h3_avg_rho_vs_vz_vs_centrality.Write();
     }
   }
 };
