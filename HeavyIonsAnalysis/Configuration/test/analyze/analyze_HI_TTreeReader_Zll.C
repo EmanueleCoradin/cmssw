@@ -2,7 +2,8 @@
 // Incremental development based on the original Trieste Z -> mu mu analysis.
 // Authors: Emanuele Coradin, Raffaele Delli Gatti
 // Reference: cms-ts/cmssw at 24818506602796f751e8665cd31aca601e06f1cb
-// Produces generator-weighted dilepton and jet selection diagnostics.
+// Produces generator-weighted dilepton and jet selection diagnostics,
+// optionally with PbPb rho and vertex shape corrections.
 // The original full dimuon analysis is preserved in analyze_HI_TTreeReader_ZMM.C.
 
 #include <algorithm>
@@ -34,6 +35,8 @@
 #include "TTreeReader.h"
 #include "TTreeReaderArray.h"
 #include "TTreeReaderValue.h"
+
+#include "weights_MC/EventWeights.h"
 
 // ============================================================
 // Analysis data structures
@@ -425,7 +428,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 const char* sample_name = "data",
                                 std::string lepton = "muon",
                                 std::string input_file_list = "samples_root_files.txt",
-                                bool corrected_electrons = false) {
+                                bool corrected_electrons = false,
+                                const char* eventWeightFile = "") {
   using namespace zll;
   TH1::SetDefaultSumw2(true);
                    
@@ -513,6 +517,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
   const auto needsHiTree = isPbPb || !isData;
+
+  // Event environment corrections are optional and only defined for PbPb MC.
+  std::unique_ptr<EventWeights> eventWeights;
+  if (eventWeightFile && *eventWeightFile) {
+    if (isData || !isPbPb)
+      throw std::runtime_error("Event reweighting is supported only for PbPb MC");
+    eventWeights = std::make_unique<EventWeights>(
+        eventWeightFile, collision_type, lepton, isElectron && corrected_electrons);
+    std::cout << "Using rho and vertex weights from " << eventWeightFile
+              << "\nDerived at " << eventWeights->sourceHistogram() << std::endl;
+  }
 
   // Use a placeholder centrality for the pp case
   const auto activeCentralityStages = isPbPb ? centralityStages
@@ -881,10 +896,6 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     const auto genWeight = isData ? 1.0 : **genWeightReader;
     normalization.fill(genWeight);
 
-    // Temporarily, the eventWeight corresponds to the genWeight
-    // In the future it will factor in also the MC corrections to match the data
-    const auto eventWeight = genWeight;
-
     // Apply the same PbPb event-quality requirements to Data and MC.
     // Keep normalization above these cuts: the denominator includes every
     // input event, including those rejected by the event-quality selection.
@@ -911,6 +922,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                 << " at event " << normalization.nEvents << std::endl;
       continue;
     }
+
+    // Apply the same event correction once, before filling any physics
+    // histogram or centrality interval. Keep the generator denominator above
+    // all selections and corrections. With no weight file, retain lazy rho
+    // evaluation after OS pairing, as in the original analysis.
+    const auto weightedAvgRho = eventWeights ? computeAvgRho(rho.get()) : 0.0;
+    const auto eventWeight = eventWeights
+        ? genWeight * eventWeights->weight(weightedAvgRho, **vertexZ)
+        : genWeight;
+    if (!std::isfinite(eventWeight))
+      throw std::runtime_error("Non-finite event weight");
 
     for (const auto& [cenStage, range] : activeCentralityStages) {
       const auto& [min, max] = range;
@@ -993,7 +1015,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // Event environment after OS pairing. Reuse these values at every
       // subsequent Z selection stage within this centrality interval.
       // ------------------------------------------------------------
-      const auto avgRho = rho ? computeAvgRho(rho.get()) : 0.0;
+      const auto avgRho = eventWeights ? weightedAvgRho : (rho ? computeAvgRho(rho.get()) : 0.0);
       const auto centrality = hiBin / 2.0;
       const auto vz = vertexZ ? **vertexZ : 0.0;
 
@@ -1166,11 +1188,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
   TString outputName = Form(
-      "inclusive_%s_%s_%s_%s.root",
-      collision_type, 
-      sample_name, 
+      "inclusive_%s_%s_%s_%s%s.root",
+      collision_type,
+      sample_name,
       lepton.c_str(),
-      correction_label.c_str());
+      correction_label.c_str(),
+      eventWeights ? "_rhoVzWeighted" : "");
 
   TFile output(outputName, "RECREATE");
   if (output.IsZombie())
@@ -1196,7 +1219,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
   TNamed("leptonTree", leptonTree).Write();
   TNamed("inputFileList", input_file_list.c_str()).Write();
-  TNamed("eventWeight", isData ? "unit" : "generator weight").Write();
+  TNamed("eventWeight", isData ? "unit" :
+      eventWeights ? "generator weight * rho * vz" : "generator weight").Write();
+  if (eventWeights) {
+    TNamed("eventWeightFile", eventWeightFile).Write();
+    TNamed("eventWeightSourceHistogram", eventWeights->sourceHistogram().c_str()).Write();
+    TNamed("eventWeightSourceDataFile", eventWeights->sourceDataFile().c_str()).Write();
+    TNamed("eventWeightSourceMCFile", eventWeights->sourceMCFile().c_str()).Write();
+  }
   output.cd();
 
   // Selection descriptions use the same thresholds as the event loop.
