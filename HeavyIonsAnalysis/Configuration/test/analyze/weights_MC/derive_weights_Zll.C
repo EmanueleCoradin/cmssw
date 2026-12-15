@@ -1,6 +1,7 @@
 // Derive preliminary centrality-inclusive rho and vertex-z shape weights from Zll histograms.
 // No HiForest access, luminosity normalization or event selection is performed here.
 #include <cmath>
+#include <limits>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -178,22 +179,28 @@ std::unique_ptr<TH3D> reweightJoint(const TH3D& source, const TH1D& weights,
   const auto* sourceAxis = vertexWeight ? source.GetYaxis() : source.GetXaxis();
   const auto* weightAxis = weights.GetXaxis();
 
-  // Allow the existing integer rebinning option only when the coarser
-  // weight edges coincide exactly with source edges.
-  if (sourceAxis->GetXmin() != weightAxis->GetXmin() ||
-      sourceAxis->GetXmax() != weightAxis->GetXmax())
-    throw std::runtime_error("Different joint histogram and weight ranges");
-  for (int i = 1; i <= weightAxis->GetNbins(); ++i) {
-    const double edge = weightAxis->GetBinLowEdge(i);
-    if (sourceAxis->GetBinLowEdge(sourceAxis->FindFixBin(edge)) != edge)
+  // The weight axis is identical to the source axis or obtained by
+  // integer rebinning. Compare corresponding edges by index instead of
+  // calling FindFixBin on an edge (roundoff can select the previous bin).
+  const int nSource = sourceAxis->GetNbins();
+  const int nWeights = weightAxis->GetNbins();
+  if (nWeights <= 0 || nSource % nWeights != 0)
+    throw std::runtime_error("Weight bins must be an integer grouping of source bins");
+  const int rebin = nSource / nWeights;
+  const double tolerance = 64.0 * std::numeric_limits<double>::epsilon() *
+      (1.0 + std::abs(sourceAxis->GetXmin()) + std::abs(sourceAxis->GetXmax()));
+  for (int i = 1; i <= nWeights + 1; ++i) {
+    const double sourceEdge = sourceAxis->GetBinLowEdge(1 + (i - 1) * rebin);
+    const double weightEdge = weightAxis->GetBinLowEdge(i);
+    if (std::abs(sourceEdge - weightEdge) > tolerance)
       throw std::runtime_error("Weight edges must match source bin edges");
   }
 
-  // Flow bins have their own weights; do not map them into regular bins.
+  // Use the verified integer bin mapping, preserving separate flow bins.
   const auto lookup = [&](int i) {
     const int iw = i == 0 ? 0 :
-        i == sourceAxis->GetNbins() + 1 ? weights.GetNbinsX() + 1 :
-        weightAxis->FindFixBin(sourceAxis->GetBinCenter(i));
+        i == nSource + 1 ? nWeights + 1 :
+        1 + (i - 1) / rebin;
     const double w = weights.GetBinContent(iw);
     if (!std::isfinite(w) || w < 0.0)
       throw std::runtime_error("Invalid lookup weight");
