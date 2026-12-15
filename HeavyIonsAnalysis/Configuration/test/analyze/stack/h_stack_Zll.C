@@ -32,11 +32,19 @@
 
 namespace zllstack {
 
+// ============================================================
+// 1. Plot style and process colours
+// ============================================================
+
 // Process colours follow the pinned Trieste Zmm stack.
 constexpr const char* dyColor = "#e42536";
 constexpr const char* ttColor = "#5790fc";
 constexpr const char* dibosonColor = "#9c9ca1";
 constexpr const char* otherColor = "#f89c20";
+
+// ============================================================
+// 2. ROOT directory traversal and output hierarchy
+// ============================================================
 
 // Discover yield histograms from data, using full ROOT object paths.
 void collectHistograms(TDirectory* directory,
@@ -90,6 +98,10 @@ TDirectory* getOutputDirectory(TDirectory* root, const std::string& histPath) {
   }
   return directory;
 }
+
+// ============================================================
+// 3. Analysis metadata and plot annotations
+// ============================================================
 
 // Configuration metadata is optional for analysis files predating its introduction.
 std::string readMetadata(TFile& file, const char* name) {
@@ -198,6 +210,10 @@ void drawAnnotations(TPad& pad,
   }
 }
 
+// ============================================================
+// 4. Histogram compatibility and integrated yield diagnostics
+// ============================================================
+
 bool compatibleBinning(const TH1& data, const TH1& mc) {
   if (data.GetDimension() != 1 || mc.GetDimension() != 1 ||
       data.GetNbinsX() != mc.GetNbinsX())
@@ -241,11 +257,16 @@ void printMassYields(const TH1& data, const TH1& mc, const std::string& path) {
   }
 }
 
+// ============================================================
+// 5. Draw and serialize a single Data/MC comparison
+// ============================================================
+
 void drawStack(TH1* h_data,
                TH1* h_mc,
                TDirectory* outputDir,
                const std::string& label,
                const SelectionList& selections) {
+  // 5.1. Style the input histograms and construct the MC stack.
   h_data->SetMarkerStyle(20);
   h_data->SetMarkerSize(1.0);
   h_data->SetMarkerColor(kBlack);
@@ -258,6 +279,7 @@ void drawStack(TH1* h_data,
   THStack stack("stack", "");
   stack.Add(h_mc);
 
+  // 5.2. Build the ratio points and statistical uncertainty bands bin by bin.
   // The numerator errors and the MC statistical band are intentionally
   // separate: the ratio point errors contain only the data uncertainty.
   TGraphErrors mcBand;
@@ -315,6 +337,7 @@ void drawStack(TH1* h_data,
     ratioMax = std::max(ratioMax, ratio + ratioError);
   }
 
+  // 5.3. Style the statistical bands and ratio markers.
   mcBand.SetFillColor(kGray + 2);
   mcBand.SetFillStyle(3354);
   mcBand.SetLineColor(kGray + 2);
@@ -326,6 +349,7 @@ void drawStack(TH1* h_data,
   ratioPoints.SetMarkerColor(kBlack);
   ratioPoints.SetLineColor(kBlack);
 
+  // 5.4. Configure the lower-panel frame and unity reference line.
   // Preserve the exact input binning, including variable bin widths.
   auto ratioFrame = std::unique_ptr<TH1>(static_cast<TH1*>(h_data->Clone("ratioFrame")));
   ratioFrame->SetDirectory(nullptr);
@@ -347,6 +371,7 @@ void drawStack(TH1* h_data,
   unity.SetLineStyle(2);
   unity.SetLineColor(kBlack);
 
+  // 5.5. Create the legend and aligned upper/lower pads.
   TLegend legend(0.73, 0.74, 0.96, 0.89);
   legend.SetBorderSize(0);
   legend.SetFillStyle(0);
@@ -370,6 +395,7 @@ void drawStack(TH1* h_data,
   upper.Draw();
   lower.Draw();
 
+  // 5.6. Draw the absolute yields, data and MC uncertainty.
   upper.cd();
   stack.Draw("HIST");
   stack.GetXaxis()->SetTitle("");
@@ -388,6 +414,7 @@ void drawStack(TH1* h_data,
   drawAnnotations(upper, label, selections);
   upper.RedrawAxis();
 
+  // 5.7. Draw the ratio with data errors and the relative MC uncertainty.
   lower.cd();
   ratioFrame->Draw("AXIS");
   if (ratioBand.GetN() > 0)
@@ -397,6 +424,7 @@ void drawStack(TH1* h_data,
     ratioPoints.Draw("P SAME");
   lower.RedrawAxis();
 
+  // 5.8. Serialize the complete canvas in the matching output directory.
   canvas.cd();
   upper.Modified();
   lower.Modified();
@@ -409,12 +437,17 @@ void drawStack(TH1* h_data,
 
 }  // namespace zllstack
 
+// ============================================================
+// 6. Main entry point: normalization and automatic plot production
+// ============================================================
+
 void h_stack_Zll(const char* dataFileName,
                  const char* mcFileName,
                  double lumi_pb,
                  double xsec_pb,
                  double nuclearScaling,
                  const char* outputFileName = "stack_plots.root") {
+  // 6.1. Initialize plotting style and open the analysis files.
   using namespace zllstack;
   setTDRStyle();
   gStyle->SetErrorX(0.0);
@@ -425,6 +458,7 @@ void h_stack_Zll(const char* dataFileName,
     throw std::runtime_error("Cannot open input files");
   checkConfiguration(dataFile, mcFile);
 
+  // 6.2. Calculate the inclusive MC normalization once per sample.
   // Absolute normalization: lumi in pb^-1, NN cross section in pb.
   // Keep the generator-weight denominator inclusive.
   auto* sumWeights = mcFile.Get<TParameter<double>>("Metadata/sumGenWeights");
@@ -450,6 +484,7 @@ void h_stack_Zll(const char* dataFileName,
             << "Sum gen weights: " << sumGenWeights << "\n"
             << "MC scale factor: " << scale << std::endl;
 
+  // 6.3. Discover yield histograms and prepare the output file.
   // Do not accidentally overwrite an input file with RECREATE.
   const auto sameFile = [&](const char* input) {
     std::error_code ec;
@@ -474,6 +509,7 @@ void h_stack_Zll(const char* dataFileName,
   bool warnedMissingSelections = false;
   std::set<std::string> incompatibleSelections;
 
+  // 6.4. Match, validate, normalize and draw each histogram.
   unsigned int nPlots = 0;
   for (const auto& histPath : histPaths) {
     auto* h_data = dataFile.Get<TH1>(histPath.c_str());
@@ -488,6 +524,7 @@ void h_stack_Zll(const char* dataFileName,
       continue;
     }
 
+    // Verify that the analyzer-level selection metadata agrees.
     const auto slash = histPath.find_last_of('/');
     const auto directory = slash == std::string::npos ? "" : histPath.substr(0, slash);
     if (incompatibleSelections.count(directory))
@@ -529,6 +566,7 @@ void h_stack_Zll(const char* dataFileName,
     ++nPlots;
   }
 
+  // 6.5. Close the output file and report the plotting summary.
   outputFile.Close();
   std::cout << "Produced " << nPlots << " / " << histPaths.size()
             << " canvases in " << outputFileName << std::endl;
