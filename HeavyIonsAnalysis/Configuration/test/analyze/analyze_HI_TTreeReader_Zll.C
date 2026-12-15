@@ -441,6 +441,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       {"Cen80_100", {80, 100}}
   };
 
+  // PbPb event-quality selection (Data and MC), before any lepton cuts.
+  constexpr auto vertexZMax = 15.0;
+  const std::vector<std::string> eventFilterNames = {
+      "pprimaryVertexFilter", "pclusterCompatibilityFilter", "pphfCoincFilter2Th4"};
+
   // Preliminary lepton selection
   constexpr auto leptonPtMin = 20.0;
   constexpr auto muonEtaMax = 2.4;
@@ -516,6 +521,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   std::map<int, std::unique_ptr<TChain>> inclusiveJetTrees;
   TChain hiFJRhoAnalyzerFinerBins("hiFJRhoAnalyzerFinerBins");
   TChain HiTree("hiEvtAnalyzer/HiTree");
+  TChain skimanalysis("skimanalysis/HltTree");
   TChain data("data");
   std::vector<std::string> matched_files;
 
@@ -563,6 +569,13 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
       if (!rhoTree || leptons->GetEntries() != rhoTree->GetEntries())
         throw std::runtime_error("Missing or misaligned rho tree in " + path);
+
+      auto* skimTree = file->Get<TTree>("skimanalysis/HltTree");
+      if (!skimTree || leptons->GetEntries() != skimTree->GetEntries())
+        throw std::runtime_error("Missing or misaligned skim tree in " + path);
+      for (const auto& filter : eventFilterNames)
+        if (!skimTree->GetBranch(filter.c_str()))
+          throw std::runtime_error("Missing event filter " + filter + " in " + path);
     }
     
     if (needsHiTree){
@@ -620,8 +633,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   for (const auto& path : matched_files) {
     data.Add(TString(path + leptonTree));
     
-    if (isPbPb)
+    if (isPbPb) {
       hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t");
+      skimanalysis.Add(TString(path) + "/skimanalysis/HltTree");
+    }
     
     if (needsHiTree)
       HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
@@ -630,8 +645,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
   }
 
-  if (isPbPb)
+  if (isPbPb) {
     data.AddFriend(&hiFJRhoAnalyzerFinerBins);
+    data.AddFriend(&skimanalysis, "skimanalysis");
+  }
   
   if (needsHiTree)
     data.AddFriend(&HiTree, "HiTree");
@@ -644,6 +661,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   if (isPbPb && hiFJRhoAnalyzerFinerBins.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/rho chain entry count mismatch");
+  if (isPbPb && skimanalysis.GetEntries() != total_events)
+    throw std::runtime_error("Inclusive lepton/skim chain entry count mismatch");
   if (needsHiTree && HiTree.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/hi chain entry count mismatch");
   
@@ -689,10 +708,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   std::unique_ptr<TTreeReaderArray<double>> rho;
   std::unique_ptr<TTreeReaderValue<Int_t>> centrality_bin;
   std::unique_ptr<TTreeReaderValue<Float_t>> vertexZ;
+  std::vector<std::unique_ptr<TTreeReaderValue<Int_t>>> eventFilterReaders;
   if (isPbPb){
     rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
     centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
     vertexZ = std::make_unique<TTreeReaderValue<Float_t>>(fReader, "HiTree.vz");
+    for (const auto& filter : eventFilterNames)
+      eventFilterReaders.emplace_back(std::make_unique<TTreeReaderValue<Int_t>>(
+          fReader, ("skimanalysis." + filter).c_str()));
   }
 
   // ------------------------------------------------------------
@@ -854,7 +877,25 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
     // Temporarily, the eventWeight corresponds to the genWeight
     // In the future it will factor in also the MC corrections to match the data
-    const auto eventWeight = genWeight; 
+    const auto eventWeight = genWeight;
+
+    // Apply the same PbPb event-quality requirements to Data and MC.
+    // Keep normalization above these cuts: the denominator includes every
+    // input event, including those rejected by the event-quality selection.
+    if (isPbPb) {
+      bool passEventFilters = true;
+      for (const auto& filter : eventFilterReaders) {
+        if (**filter <= 0) {
+          passEventFilters = false;
+          break;
+        }
+      }
+      if (!passEventFilters)
+        continue;
+      const auto vz = **vertexZ;
+      if (!std::isfinite(vz) || std::abs(vz) > vertexZMax)
+        continue;
+    }
 
     // retrieve the centrality bin (set to 0 if pp)
     const auto hiBin = isPbPb ? **centrality_bin : 0;
@@ -1203,6 +1244,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (isPbPb) {
       const auto& [min, max] = activeCentralityStages.at(cenStage);
       centralitySelections.push_back(Form("Centrality %d-%d%%", min, max));
+      for (const auto& filter : eventFilterNames)
+        centralitySelections.push_back(filter + " > 0");
+      centralitySelections.push_back(Form("|v_{z}| #leq %g cm", vertexZMax));
     }
 
     // Repeat the complete selection list in each physics directory so that
