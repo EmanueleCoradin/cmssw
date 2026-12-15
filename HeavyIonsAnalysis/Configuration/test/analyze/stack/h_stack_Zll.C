@@ -28,6 +28,7 @@
 #include "TString.h"
 #include "TKey.h"
 #include "TParameter.h"
+#include "StackConfig_Zll.h"
 #include "tdrstyle.C"
 
 namespace zllstack {
@@ -570,4 +571,39 @@ void h_stack_Zll(const char* dataFileName,
   outputFile.Close();
   std::cout << "Produced " << nPlots << " / " << histPaths.size()
             << " canvases in " << outputFileName << std::endl;
+}
+
+// ============================================================
+// 7. Configuration-based entry point
+// ============================================================
+
+// Keep the explicit-argument interface above for ad hoc comparisons.
+// A named profile supplies the same inputs from StackConfig_Zll.h.
+void h_stack_Zll(const char* configuration,
+                 const char* outputFileName = nullptr) {
+  using namespace zllstack;
+
+  const auto it = stackConfigurations.find(configuration);
+  if (it == stackConfigurations.end()) {
+    std::cerr << "Available stacking configurations:" << std::endl;
+    for (const auto& entry : stackConfigurations)
+      std::cerr << "  " << entry.first << std::endl;
+    throw std::runtime_error(std::string("Unknown stacking configuration: ") + configuration);
+  }
+
+  const auto& config = it->second;
+
+  // Until multi-sample drawing is implemented, reject unsupported profiles
+  // explicitly rather than silently dropping backgrounds or mislabelling them.
+  if (config.mcSamples.size() != 1 || config.mcSamples.front().label != "DY")
+    throw std::runtime_error("The current stack supports exactly one DY sample");
+
+  const auto& sample = config.mcSamples.front();
+  std::cout << "Stacking configuration: " << configuration << std::endl;
+  h_stack_Zll(config.dataFileName.c_str(),
+              sample.fileName.c_str(),
+              config.lumi_pb,
+              sample.xsec_pb,
+              config.nuclearScaling,
+              outputFileName ? outputFileName : config.outputFileName.c_str());
 }
