@@ -50,6 +50,13 @@ inline const std::map<std::string, StackConfig> stackConfigurations = {
       {{"DY", "inclusive_PbPb23_signal_DY_v2_10pct_electron_corrected.root", xsecPbPb23DY_pb}},
       "stack_electron_corrected.root"}},
 
+    {"PbPb23_Prime012_electron_corrected_rhoVzWeighted",
+     {"inclusive_PbPb23_data_Prime012_v3_electron_corrected.root",
+      lumiPbPb23ElectronPrime012_pb,
+      nuclearScalingPbPb,
+      {{"DY", "inclusive_PbPb23_signal_DY_v2_10pct_electron_corrected_rhoVzWeighted.root", xsecPbPb23DY_pb}},
+      "stack_electron_corrected_rhoVzWeighted.root"}},
+
     {"PbPb23_Prime012_electron_uncorrected",
      {"inclusive_PbPb23_data_Prime012_v3_electron_uncorrected.root",
       lumiPbPb23ElectronPrime012_pb,
