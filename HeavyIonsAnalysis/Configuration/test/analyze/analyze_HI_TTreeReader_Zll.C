@@ -176,7 +176,16 @@ struct ZHistograms {
   TH1D h_Z_eta_ll;
   TH1D h_Z_phi_ll;
 
-  void book(const std::string& label) {
+  // Event environment, conditional on the same Z selection as the mass and pT.
+  // These diagnostics are currently needed only for the PbPb reweighting.
+  bool hasPbPbDiagnostics = false;
+  TH1D h_avg_rho;
+  TH1D h_centrality;
+  TH1D h_vz;
+  TH2D h2_avg_rho_vs_centrality;
+  TH2D h2_avg_rho_vs_vz;
+
+  void book(const std::string& label, bool isPbPb) {
     h_mass_os.SetDirectory(nullptr);
     h_mass_os.SetName("h_mass_os");
     h_mass_os.SetTitle((";m_{" + label + "} [GeV];Events").c_str());
@@ -196,13 +205,62 @@ struct ZHistograms {
     h_Z_phi_ll.SetName("h_Z_phi_ll");
     h_Z_phi_ll.SetTitle((";#phi^{" + label + "};Events").c_str());
     h_Z_phi_ll.SetBins(64, -TMath::Pi(), TMath::Pi());
+
+    hasPbPbDiagnostics = isPbPb;
+    if (!hasPbPbDiagnostics)
+      return;
+
+    // Keep the existing rho and centrality binning. Use identical axes
+    // in the marginal and joint histograms for exact binned reweighting.
+    constexpr int nRhoBins = 50;
+    constexpr double rhoMin = 0.0, rhoMax = 400.0;
+    constexpr int nCentralityBins = 200;
+    constexpr double centralityMin = 0.0, centralityMax = 100.0;
+    constexpr int nVzBins = 60;
+    constexpr double vzMin = -30.0, vzMax = 30.0;
+
+    h_avg_rho.SetDirectory(nullptr);
+    h_avg_rho.SetName("h_avg_rho");
+    h_avg_rho.SetTitle(";<#rho> [GeV];Events");
+    h_avg_rho.SetBins(nRhoBins, rhoMin, rhoMax);
+
+    h_centrality.SetDirectory(nullptr);
+    h_centrality.SetName("h_centrality");
+    h_centrality.SetTitle(";Centrality [%];Events");
+    h_centrality.SetBins(nCentralityBins, centralityMin, centralityMax);
+
+    h_vz.SetDirectory(nullptr);
+    h_vz.SetName("h_vz");
+    h_vz.SetTitle(";v_{z} [cm];Events");
+    h_vz.SetBins(nVzBins, vzMin, vzMax);
+
+    // Rho is the X axis of both joint distributions.
+    h2_avg_rho_vs_centrality.SetDirectory(nullptr);
+    h2_avg_rho_vs_centrality.SetName("h2_avg_rho_vs_centrality");
+    h2_avg_rho_vs_centrality.SetTitle(";<#rho> [GeV];Centrality [%];Events");
+    h2_avg_rho_vs_centrality.SetBins(nRhoBins, rhoMin, rhoMax,
+                                   nCentralityBins, centralityMin, centralityMax);
+
+    h2_avg_rho_vs_vz.SetDirectory(nullptr);
+    h2_avg_rho_vs_vz.SetName("h2_avg_rho_vs_vz");
+    h2_avg_rho_vs_vz.SetTitle(";<#rho> [GeV];v_{z} [cm];Events");
+    h2_avg_rho_vs_vz.SetBins(nRhoBins, rhoMin, rhoMax, nVzBins, vzMin, vzMax);
   }
 
-  void fill(const TLorentzVector& Z, double eventWeight) {
+  void fill(const TLorentzVector& Z, double avgRho, double centrality,
+            double vz, double eventWeight) {
     h_mass_os.Fill(Z.M(), eventWeight);
     h_Z_pt_ll.Fill(Z.Pt(), eventWeight);
     h_Z_eta_ll.Fill(Z.Eta(), eventWeight);
     h_Z_phi_ll.Fill(Z.Phi(), eventWeight);
+
+    if (hasPbPbDiagnostics) {
+      h_avg_rho.Fill(avgRho, eventWeight);
+      h_centrality.Fill(centrality, eventWeight);
+      h_vz.Fill(vz, eventWeight);
+      h2_avg_rho_vs_centrality.Fill(avgRho, centrality, eventWeight);
+      h2_avg_rho_vs_vz.Fill(avgRho, vz, eventWeight);
+    }
   }
 
   void write() {
@@ -210,6 +268,14 @@ struct ZHistograms {
     h_Z_pt_ll.Write();
     h_Z_eta_ll.Write();
     h_Z_phi_ll.Write();
+
+    if (hasPbPbDiagnostics) {
+      h_avg_rho.Write();
+      h_centrality.Write();
+      h_vz.Write();
+      h2_avg_rho_vs_centrality.Write();
+      h2_avg_rho_vs_vz.Write();
+    }
   }
 };
 
@@ -493,6 +559,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         throw std::runtime_error("Missing or misaligned hi tree in " + path);
       if (!isData && !hiTree->GetBranch("weight"))
         throw std::runtime_error("Missing generator weight in " + path);
+      if (isPbPb && !hiTree->GetBranch("vz"))
+        throw std::runtime_error("Missing primary vertex z in " + path);
     }
 
     std::map<int, std::string> available;
@@ -607,9 +675,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // ------------------------------------------------------------
   std::unique_ptr<TTreeReaderArray<double>> rho;
   std::unique_ptr<TTreeReaderValue<Int_t>> centrality_bin;
+  std::unique_ptr<TTreeReaderValue<Float_t>> vertexZ;
   if (isPbPb){
     rho = std::make_unique<TTreeReaderArray<double>>(fReader, "hiFJRhoAnalyzerFinerBins.rho");
     centrality_bin = std::make_unique<TTreeReaderValue<Int_t>>(fReader, "HiTree.hiBin");
+    vertexZ = std::make_unique<TTreeReaderValue<Float_t>>(fReader, "HiTree.vz");
   }
 
   // ------------------------------------------------------------
@@ -744,7 +814,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
     // Z distributions
     for (const auto& stage : zStages)
-      hist.zHistograms[stage].book(pair_label);
+      hist.zHistograms[stage].book(pair_label, isPbPb);
 
     // Jet distributions
     for (const auto& [r, jet] : jets) {
@@ -753,7 +823,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       for (const auto& stage : jetStages)
         jetHist.histograms[stage].book(r);
 
-      jetHist.zAfterRecoil.book(pair_label);
+      jetHist.zAfterRecoil.book(pair_label, isPbPb);
     }
   }
 
@@ -860,12 +930,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         continue;
       
       // ------------------------------------------------------------
-      // Event-level rho and centrality after OS pairing
+      // Event environment after OS pairing. Reuse these values at every
+      // subsequent Z selection stage within this centrality interval.
       // ------------------------------------------------------------
-      if(rho)
-        hist.h_avg_rho.Fill(computeAvgRho(rho.get()), eventWeight);
-      if(centrality_bin)
-        hist.h_centrality.Fill(**centrality_bin / 2.0, eventWeight);
+      const auto avgRho = rho ? computeAvgRho(rho.get()) : 0.0;
+      const auto centrality = hiBin / 2.0;
+      const auto vz = vertexZ ? **vertexZ : 0.0;
+
+      // Preserve the existing Event/ histograms for backward compatibility.
+      if (rho)
+        hist.h_avg_rho.Fill(avgRho, eventWeight);
+      if (centrality_bin)
+        hist.h_centrality.Fill(centrality, eventWeight);
 
       TLorentzVector lMinus, lPlus;
 
@@ -887,12 +963,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // ------------------------------------------------------------
       // Keep the original highest-pT OS pair, without changing its selection.
       const TLorentzVector Z = lMinus + lPlus;
-      hist.zHistograms.at("Inclusive").fill(Z, eventWeight);
+      hist.zHistograms.at("Inclusive").fill(Z, avgRho, centrality, vz, eventWeight);
 
       if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
         continue;
 
-      hist.zHistograms.at("LeptonSelection").fill(Z, eventWeight);
+      hist.zHistograms.at("LeptonSelection").fill(Z, avgRho, centrality, vz, eventWeight);
 
       // Preserve the original selected-pair lepton distributions separately
       // from the single-lepton diagnostic population.
@@ -1007,7 +1083,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
         // Final Z + leading recoil jet selection.
         if (iLeadingRecoil != -1)
-          jetHist.zAfterRecoil.fill(Z, eventWeight);
+          jetHist.zAfterRecoil.fill(Z, avgRho, centrality, vz, eventWeight);
       }
     }
   }
