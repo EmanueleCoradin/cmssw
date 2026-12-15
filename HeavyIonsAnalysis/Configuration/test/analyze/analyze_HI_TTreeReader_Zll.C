@@ -217,7 +217,7 @@ struct ZHistograms {
     constexpr int nCentralityBins = 200;
     constexpr double centralityMin = 0.0, centralityMax = 100.0;
     constexpr int nVzBins = 60;
-    constexpr double vzMin = -30.0, vzMax = 30.0;
+    constexpr double vzMin = -20.0, vzMax = 20.0;
 
     h_avg_rho.SetDirectory(nullptr);
     h_avg_rho.SetName("h_avg_rho");
