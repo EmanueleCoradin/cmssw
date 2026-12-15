@@ -109,16 +109,18 @@ double normalize(TH1D& h) {
 // rhoRebin must divide the original number of bins; the default preserves
 // the reference 50-bin rho axis. Flow bins remain separate and are included
 // in the normalization and the weight lookup.
+// Default to the full Z candidate selection, before any jet requirements.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho.root",
                         int rhoRebin = 1,
-                        const char* zStage = "LeptonSelection") {
+                        const char* zStage = "PtSelection") {
   using namespace zllweights;
 
   const std::string stage = zStage;
-  if (stage != "Inclusive" && stage != "LeptonSelection")
-    throw std::runtime_error("Use an inclusive Z stage before the jet selection");
+  if (stage != "Inclusive" && stage != "LeptonSelection" &&
+      stage != "MassSelection" && stage != "PtSelection")
+    throw std::runtime_error("Use Inclusive, LeptonSelection, MassSelection or PtSelection before the jet selection");
 
   const auto sameFile = [&](const char* input) {
     std::error_code ec;
