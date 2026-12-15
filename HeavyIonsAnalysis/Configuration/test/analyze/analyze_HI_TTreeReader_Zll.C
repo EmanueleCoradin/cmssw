@@ -450,13 +450,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   constexpr auto leptonPtMin = 20.0;
   constexpr auto muonEtaMax = 2.4;
 
+  // Z candidate selection: nominal thresholds from the Trieste dimuon analysis.
+  constexpr auto zMassMin = 60.0;
+  constexpr auto zMassMax = 120.0;
+  constexpr auto zPtMin = 40.0;
+  constexpr auto zPtMax = 9999.0;
+
   // Active lepton and dilepton diagnostic stages.
-  // Identification, isolation, Z mass and Z pT cuts will be added later.
+  // Identification and isolation cuts will be added later.
   const std::vector<std::string> leptonStages = {
       "Inclusive", "Kinematic", "PairSelection"
   };
   const std::vector<std::string> zStages = {
-      "Inclusive", "LeptonSelection", "JetSelection"
+      "Inclusive", "LeptonSelection", "MassSelection", "PtSelection", "JetSelection"
   };
 
   // Lepton masses [GeV]
@@ -1031,10 +1037,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       pairLeptons.fill(lPlus, eventWeight);
       pairLeptons.h_nlepton.Fill(2, eventWeight);
 
+      // Apply the Z mass and pT requirements separately to preserve diagnostics.
+      if (Z.M() < zMassMin || Z.M() > zMassMax)
+        continue;
+      hist.zHistograms.at("MassSelection").fill(Z, avgRho, centrality, vz, eventWeight);
+
+      if (Z.Pt() < zPtMin || Z.Pt() >= zPtMax)
+        continue;
+      hist.zHistograms.at("PtSelection").fill(Z, avgRho, centrality, vz, eventWeight);
+
       // ------------------------------------------------------------
       // Jet selection and Z + recoil jet distributions
       // ------------------------------------------------------------
-      // Jet distributions conditional on the selected dilepton event.
+      // Jet distributions conditional on the mass- and pT-selected Z candidate.
 
       const auto getJetObservables = [&](const JetCollection& jet, int i) {
         const auto rawpt = (*jet.rawpt)[i];
@@ -1205,11 +1220,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       {"Inclusive", inclusiveLeptonSelections},
       {"Kinematic", leptonKinematicSelections},
       {"PairSelection", selectedPairSelections}};
+  auto zMassSelections = selectedPairSelections;
+  zMassSelections.push_back(Form("%g #leq m_{%s} #leq %g GeV",
+                                 zMassMin, pair_label.c_str(), zMassMax));
+  auto zPtSelections = zMassSelections;
+  zPtSelections.push_back(Form("%g #leq p_{T}^{Z} < %g GeV", zPtMin, zPtMax));
   const std::map<std::string, SelectionList> zSelections = {
       {"Inclusive", osPairSelections},
-      {"LeptonSelection", selectedPairSelections}};
+      {"LeptonSelection", selectedPairSelections},
+      {"MassSelection", zMassSelections},
+      {"PtSelection", zPtSelections}};
 
-  auto jetKinematicSelections = selectedPairSelections;
+  auto jetKinematicSelections = zPtSelections;
   jetKinematicSelections.push_back(Form("p_{T}^{jet} #geq %g GeV", jetPtMin));
   jetKinematicSelections.push_back(Form("|#eta^{jet}| #leq %g", jetEtaMax));
   auto jetCleanedSelections = jetKinematicSelections;
@@ -1226,7 +1248,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   jetSubLeadingRecoilSelections.push_back("Jet category: subleading recoil");
 
   const std::map<std::string, SelectionList> jetSelections = {
-      {"Inclusive", selectedPairSelections},
+      {"Inclusive", zPtSelections},
       {"Kinematic", jetKinematicSelections},
       {"LeptonCleaning", jetCleanedSelections},
       {"Leading", jetLeadingSelections},
