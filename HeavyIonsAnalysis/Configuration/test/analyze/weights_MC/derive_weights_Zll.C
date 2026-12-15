@@ -1,6 +1,5 @@
 // Derive preliminary centrality-inclusive rho shape weights from Zll histograms.
 // No HiForest access, luminosity normalization or event selection is performed here.
-#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -77,15 +76,15 @@ std::unique_ptr<TH1D> cloneHistogram(const TH1D& source, const char* name) {
 
 // 2. Unit-normalized rho distributions, including underflow and overflow.
 //
-// Propagate the uncertainty of each normalized bin using the stored Sumw2,
-// accounting for the fact that its own content also enters the denominator.
-// This is a first-order statistical approximation; correlations between
-// different normalized bins are not stored.
+// Use ROOT's standard Scale/Divide uncertainty propagation, as in the
+// reference analysis. TODO: review normalization-induced correlations:
+// Scale treats the histogram integral as fixed, although it is estimated
+// from the same bins. Assess the full covariance and its propagation to
+// the final observables if the statistical uncertainty of the weights matters.
 double normalize(TH1D& h) {
   if (h.GetSumw2N() == 0)
     throw std::runtime_error("Missing Sumw2 in " + std::string(h.GetName()));
 
-  double total = 0.0, totalVariance = 0.0;
   for (int i = 0; i <= h.GetNbinsX() + 1; ++i) {
     const double n = h.GetBinContent(i);
     const double error = h.GetBinError(i);
@@ -93,21 +92,12 @@ double normalize(TH1D& h) {
       throw std::runtime_error(std::string(h.GetName()) +
                                ": invalid or negative yield in bin " + std::to_string(i) +
                                "; inspect the bin or use coarser rho binning");
-    total += n;
-    totalVariance += error * error;
   }
-  if (!std::isfinite(total) || total <= 0.0 || !std::isfinite(totalVariance))
+  const double total = h.Integral(0, h.GetNbinsX() + 1);
+  if (!std::isfinite(total) || total <= 0.0)
     throw std::runtime_error("Invalid inclusive histogram integral");
 
-  for (int i = 0; i <= h.GetNbinsX() + 1; ++i) {
-    const double p = h.GetBinContent(i) / total;
-    const double error = h.GetBinError(i);
-    const double variance = error * error;
-    const double otherVariance = std::max(0.0, totalVariance - variance);
-    h.SetBinContent(i, p);
-    h.SetBinError(i, std::hypot((1.0 - p) * error,
-                               p * std::sqrt(otherVariance)) / total);
-  }
+  h.Scale(1.0 / total);
   h.GetYaxis()->SetTitle("Fraction of events per bin");
   return total;
 }
@@ -172,8 +162,9 @@ void derive_weights_Zll(const char* dataFileName,
 
   const double dataIntegral = normalize(*data);
   const double mcIntegral = normalize(*mc);
-  auto weights = cloneHistogram(*mc, "h_weight_rho");
-  weights->Reset();
+  auto weights = cloneHistogram(*data, "h_weight_rho");
+  if (!weights->Divide(mc.get()))
+    throw std::runtime_error("Cannot divide rho histograms");
   weights->SetTitle(";<#rho> [GeV];Data/MC (unit-normalized)");
 
   int emptyBins = 0, zeroWeights = 0;
@@ -181,23 +172,19 @@ void derive_weights_Zll(const char* dataFileName,
   for (int i = 0; i <= mc->GetNbinsX() + 1; ++i) {
     const double d = data->GetBinContent(i);
     const double m = mc->GetBinContent(i);
-    double w = 1.0, error = 0.0;
     if (m > 0.0) {
-      w = d / m;
-      // Independent data and MC samples; first-order per-bin uncertainty.
-      error = std::hypot(data->GetBinError(i) / m,
-                         w * mc->GetBinError(i) / m);
       if (d == 0.0) {
         ++zeroWeights;
         std::cerr << "WARNING: zero data yield in populated MC rho bin " << i << std::endl;
       }
     } else {
       ++emptyBins;  // Neither sample has entries; unity is only a placeholder.
+      weights->SetBinContent(i, 1.0);
     }
+    const double w = weights->GetBinContent(i);
+    const double error = weights->GetBinError(i);
     if (!std::isfinite(w) || !std::isfinite(error))
       throw std::runtime_error("Non-finite rho weight in bin " + std::to_string(i));
-    weights->SetBinContent(i, w);
-    weights->SetBinError(i, error);
     correctedFraction += m * w;
   }
 
