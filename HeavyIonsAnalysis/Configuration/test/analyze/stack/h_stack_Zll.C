@@ -266,7 +266,8 @@ void drawStack(TH1* h_data,
                TH1* h_mc,
                TDirectory* outputDir,
                const std::string& label,
-               const SelectionList& selections) {
+               const SelectionList& selections,
+               const char* mcLabel) {
   // 5.1. Style the input histograms and construct the MC stack.
   h_data->SetMarkerStyle(20);
   h_data->SetMarkerSize(1.0);
@@ -379,7 +380,7 @@ void drawStack(TH1* h_data,
   legend.SetTextFont(42);
   legend.SetTextSize(0.035);
   legend.AddEntry(h_data, "Data", "lep");
-  legend.AddEntry(h_mc, "DY", "f");
+  legend.AddEntry(h_mc, mcLabel, "f");
   legend.AddEntry(&mcBand, "MC stat.", "f");
 
   TCanvas canvas(h_data->GetName(), "", 800, 850);
@@ -507,6 +508,8 @@ void h_stack_Zll(const char* dataFileName,
     throw std::runtime_error("Cannot create output file");
 
   const auto label = collisionLabel(dataFile, lumi_pb);
+  const auto mcWeight = readMetadata(mcFile, "eventWeight");
+  const char* mcLabel = mcWeight == "generator weight * rho * vz" ? "DY (#rho, v_{z})" : "DY";
   bool warnedMissingSelections = false;
   std::set<std::string> incompatibleSelections;
 
@@ -563,7 +566,7 @@ void h_stack_Zll(const char* dataFileName,
     if (std::string(h_data->GetName()) == "h_mass_os")
       printMassYields(*h_data, *h_mc, histPath);
 
-    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath), label, selections);
+    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath), label, selections, mcLabel);
     ++nPlots;
   }
 
