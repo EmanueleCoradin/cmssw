@@ -41,16 +41,20 @@ public:
     if (!correction || correction->GetVal() != static_cast<int>(correctedElectrons))
       throw std::runtime_error("Incompatible electron energy correction in weight file");
     const auto order = metadata("correctionOrder");
-    if (order == "centrality then rho then vz") {
+    const bool skipRho = order == "centrality then vz";
+    if (order == "centrality then rho then vz" || skipRho) {
       centrality_ = load(file, "h_weight_centrality");
     } else if (order != "rho then vz from rho-corrected MC") {
-      throw std::runtime_error("Expected sequential rho/vz or centrality/rho/vz weights");
+      throw std::runtime_error("Expected sequential rho/vz, centrality/vz or centrality/rho/vz weights");
     }
     if (centralityOnly && !centrality_)
       throw std::runtime_error("Centrality-only correction requires a centrality weight histogram");
     if (centralityOnly) {
       description_ = "generator weight * centrality";
       suffix_ = "_centralityWeighted";
+    } else if (skipRho) {
+      description_ = "generator weight * centrality * vz";
+      suffix_ = "_centralityVzWeighted";
     } else if (centrality_) {
       description_ = "generator weight * centrality * rho * vz";
       suffix_ = "_centralityRhoVzWeighted";
@@ -66,7 +70,7 @@ public:
     if (auto* trigger = file.Get<TNamed>("Metadata/mcTriggerPath"))
       sourceMCTriggerPath_ = trigger->GetTitle();
     if (!centralityOnly) {
-      rho_ = load(file, "h_weight_rho");
+      if (!skipRho) rho_ = load(file, "h_weight_rho");
       vz_ = load(file, "h_weight_vz");
     }
   }

@@ -299,6 +299,8 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // allowZeroNetMCRho enables the temporary zero-weight fallback for rho
 // bins with zero data, zero signed MC yield and nonzero MC uncertainty.
 // All other support, negative-yield and closure checks remain strict.
+// skipRho derives vz directly after centrality, with no rho correction.
+// It requires centralityRebin > 0.
 // Default to the full Z candidate selection, before any jet requirements.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
@@ -307,9 +309,12 @@ void derive_weights_Zll(const char* dataFileName,
                         const char* zStage = "PtSelection",
                         int vzRebin = 1,
                         int centralityRebin = 0,
-                        bool allowZeroNetMCRho = false) {
+                        bool allowZeroNetMCRho = false,
+                        bool skipRho = false) {
   using namespace zllweights;
 
+  if (skipRho && centralityRebin <= 0)
+    throw std::runtime_error("Skipping rho requires a centrality correction");
   const std::string stage = zStage;
   if (stage != "Inclusive" && stage != "LeptonSelection" &&
       stage != "MassSelection" && stage != "PtSelection")
@@ -382,20 +387,25 @@ void derive_weights_Zll(const char* dataFileName,
   // Derive rho from the centrality-corrected MC when enabled. Otherwise
   // preserve the original centrality-inclusive rho derivation.
   auto& rhoInputJoint = cenCorrectedJoint ? *cenCorrectedJoint : mcJoint;
-  auto data = cloneHistogram(dataSource, "h_rho_data");
-  auto mc = cloneHistogram(mcSource, "h_rho_mc");
-  if (cenCorrectedJoint) {
-    mc.reset(rhoInputJoint.ProjectionX("h_rho_mc_centrality_corrected",
-        0, rhoInputJoint.GetNbinsY() + 1, 0, rhoInputJoint.GetNbinsZ() + 1, "e"));
-    mc->SetDirectory(nullptr);
+  std::unique_ptr<TH1D> data, mc, weights;
+  std::unique_ptr<TH3D> correctedJoint;
+  if (!skipRho) {
+    data = cloneHistogram(dataSource, "h_rho_data");
+    mc = cloneHistogram(mcSource, "h_rho_mc");
+    if (cenCorrectedJoint) {
+      mc.reset(rhoInputJoint.ProjectionX("h_rho_mc_centrality_corrected",
+          0, rhoInputJoint.GetNbinsY() + 1, 0, rhoInputJoint.GetNbinsZ() + 1, "e"));
+      mc->SetDirectory(nullptr);
+    }
+    if (rhoRebin > 1) {
+      data->Rebin(rhoRebin);
+      mc->Rebin(rhoRebin);
+    }
+    weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho);
+    correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
+        cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
   }
-  if (rhoRebin > 1) {
-    data->Rebin(rhoRebin);
-    mc->Rebin(rhoRebin);
-  }
-  auto weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho);
-  auto correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
-      cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
+  auto& vzInputJoint = skipRho ? *cenCorrectedJoint : *correctedJoint;
 
   // Derive vz from the MC after the preceding corrections.
   // Rebin only the projected vertex distributions if requested; the
@@ -403,9 +413,10 @@ void derive_weights_Zll(const char* dataFileName,
   std::unique_ptr<TH1D> vzData(dataJoint.ProjectionY("h_vz_data",
       0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsZ() + 1, "e"));
   vzData->SetDirectory(nullptr);
-  std::unique_ptr<TH1D> vzMC(correctedJoint->ProjectionY(
+  std::unique_ptr<TH1D> vzMC(vzInputJoint.ProjectionY(
+      skipRho ? "h_vz_mc_centrality_corrected" :
       cenWeights ? "h_vz_mc_centrality_rho_corrected" : "h_vz_mc_rho_corrected",
-      0, correctedJoint->GetNbinsX() + 1, 0, correctedJoint->GetNbinsZ() + 1, "e"));
+      0, vzInputJoint.GetNbinsX() + 1, 0, vzInputJoint.GetNbinsZ() + 1, "e"));
   vzMC->SetDirectory(nullptr);
   if (vzRebin > 1) {
     vzData->Rebin(vzRebin);
@@ -414,7 +425,8 @@ void derive_weights_Zll(const char* dataFileName,
   std::cout << "Vertex derivation bins: " << vzData->GetNbinsX()
             << " (rebin factor " << vzRebin << ")" << std::endl;
   auto vzWeights = deriveShapeWeights(*vzData, *vzMC, "h_weight_vz", "vz");
-  auto finalJoint = reweightJoint(*correctedJoint, *vzWeights, WeightAxis::Vertex,
+  auto finalJoint = reweightJoint(vzInputJoint, *vzWeights, WeightAxis::Vertex,
+      skipRho ? "h3_mc_centrality_vz_corrected" :
       cenWeights ? "h3_mc_centrality_rho_vz_corrected" : "h3_mc_rho_vz_corrected");
 
   // All sequential shape corrections must preserve the original selected
@@ -423,7 +435,7 @@ void derive_weights_Zll(const char* dataFileName,
     return h.Integral(0, h.GetNbinsX() + 1, 0, h.GetNbinsY() + 1,
                       0, h.GetNbinsZ() + 1);
   };
-  const double rhoCorrectedIntegral = integral(*correctedJoint);
+  const double rhoCorrectedIntegral = integral(vzInputJoint);
   const double finalIntegral = integral(*finalJoint);
   if (!std::isfinite(rhoCorrectedIntegral) || !std::isfinite(finalIntegral) ||
       std::abs(rhoCorrectedIntegral / mcIntegral - 1.0) > 1e-10 ||
@@ -439,9 +451,11 @@ void derive_weights_Zll(const char* dataFileName,
   if (output.IsZombie())
     throw std::runtime_error("Cannot create weight file");
   output.cd();
-  data->Write();
-  mc->Write();
-  weights->Write();
+  if (weights) {
+    data->Write();
+    mc->Write();
+    weights->Write();
+  }
   vzData->Write();
   vzMC->Write();
   vzWeights->Write();
@@ -455,15 +469,19 @@ void derive_weights_Zll(const char* dataFileName,
   if (!closure)
     throw std::runtime_error("Cannot create closure directory");
   closure->cd();
-  correctedJoint->Write();
+  if (correctedJoint) correctedJoint->Write();
   finalJoint->Write();
   writeClosureProjections(dataJoint, "data");
   writeClosureProjections(mcJoint, "mc_before");
   if (cenCorrectedJoint) {
     cenCorrectedJoint->Write();
     writeClosureProjections(*cenCorrectedJoint, "mc_after_centrality");
-    writeClosureProjections(*correctedJoint, "mc_after_centrality_rho");
-    writeClosureProjections(*finalJoint, "mc_after_centrality_rho_vz");
+    if (skipRho) {
+      writeClosureProjections(*finalJoint, "mc_after_centrality_vz");
+    } else {
+      writeClosureProjections(*correctedJoint, "mc_after_centrality_rho");
+      writeClosureProjections(*finalJoint, "mc_after_centrality_rho_vz");
+    }
   } else {
     writeClosureProjections(*correctedJoint, "mc_after");
     writeClosureProjections(*finalJoint, "mc_after_rho_vz");
@@ -474,16 +492,19 @@ void derive_weights_Zll(const char* dataFileName,
   if (!meta)
     throw std::runtime_error("Cannot create weight metadata");
   meta->cd();
-  TNamed("weightType", cenWeights ? "sequential centrality, rho and vz shapes; preliminary" :
+  TNamed("weightType", skipRho ? "sequential centrality and vz shapes; preliminary" :
+      cenWeights ? "sequential centrality, rho and vz shapes; preliminary" :
       "centrality-inclusive sequential rho and vz shapes; preliminary").Write();
   TNamed("collisionType", metadata(dataFile, "collisionType").c_str()).Write();
   TNamed("collisionSystem", "PbPb").Write();
   TNamed("leptonChannel", metadata(dataFile, "leptonChannel").c_str()).Write();
   TParameter<int>("correctedElectrons",
       require<TParameter<int>>(dataFile, "Metadata/correctedElectrons").GetVal()).Write();
-  TNamed("sourceHistogram", histPath.c_str()).Write();
+  TNamed("sourceHistogram", (skipRho ? jointPath : histPath).c_str()).Write();
   TNamed("closureSourceHistogram", jointPath.c_str()).Write();
-  TNamed("closureUncertainty", cenWeights ?
+  TNamed("closureUncertainty", skipRho ?
+      "ROOT Sumw2; fixed centrality and vz lookups, no weight uncertainty propagation" :
+      cenWeights ?
       "ROOT Sumw2; fixed rho, vz and centrality lookups, no weight uncertainty propagation" :
       "ROOT Sumw2; fixed rho and vz lookups, no weight uncertainty propagation").Write();
   TNamed("dataFile", dataFileName).Write();
@@ -493,28 +514,35 @@ void derive_weights_Zll(const char* dataFileName,
   const auto* dataTrigger = dataFile.Get<TNamed>("Metadata/dataTriggerPath");
   TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
-  TNamed("emptyBinPolicy", allowZeroNetMCRho ?
+  TNamed("emptyBinPolicy", !skipRho && allowZeroNetMCRho ?
       "unity for empty data and MC; zero data with MC support or zero-net rho MC gives zero" :
       "unity only for empty data and MC; zero data with MC support gives zero").Write();
-  TParameter<int>("allowZeroNetMCRho", allowZeroNetMCRho).Write();
-  TParameter<int>("rhoRebin", rhoRebin).Write();
+  TParameter<int>("skipRho", skipRho).Write();
+  TParameter<int>("allowZeroNetMCRho", !skipRho && allowZeroNetMCRho).Write();
+  TParameter<int>("rhoRebin", skipRho ? 0 : rhoRebin).Write();
   TParameter<int>("vzRebin", vzRebin).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
   TParameter<double>("mcIntegral", mcIntegral).Write();
   if (cenWeights) {
     TParameter<int>("centralityRebin", centralityRebin).Write();
     TParameter<double>("centralityCorrectedMCIntegral", cenCorrectedIntegral).Write();
-    TParameter<double>("centralityRhoCorrectedMCIntegral", rhoCorrectedIntegral).Write();
-    TParameter<double>("centralityRhoVzCorrectedMCIntegral", finalIntegral).Write();
+    if (skipRho) {
+      TParameter<double>("centralityVzCorrectedMCIntegral", finalIntegral).Write();
+    } else {
+      TParameter<double>("centralityRhoCorrectedMCIntegral", rhoCorrectedIntegral).Write();
+      TParameter<double>("centralityRhoVzCorrectedMCIntegral", finalIntegral).Write();
+    }
   } else {
     TParameter<double>("correctedMCIntegral", rhoCorrectedIntegral).Write();
     TParameter<double>("rhoVzCorrectedMCIntegral", finalIntegral).Write();
   }
   // Identify the correction order for the event-level reader.
-  TNamed("correctionOrder", cenWeights ? "centrality then rho then vz" :
+  TNamed("correctionOrder", skipRho ? "centrality then vz" :
+      cenWeights ? "centrality then rho then vz" :
       "rho then vz from rho-corrected MC").Write();
   require<TList>(dataFile, directory + "/Selections").Write("Selections", TObject::kSingleKey);
   output.Close();
-  std::cout << (cenWeights ? "Wrote centrality, rho and vz weights to " : "Wrote rho and vz weights to ")
+  std::cout << (skipRho ? "Wrote centrality and vz weights to " :
+                cenWeights ? "Wrote centrality, rho and vz weights to " : "Wrote rho and vz weights to ")
             << outputFileName << std::endl;
 }

@@ -530,6 +530,7 @@ void h_stack_Zll(const char* dataFileName,
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
   const char* mcLabel =
       mcWeight == "generator weight * centrality" ? "DY (centrality)" :
+      mcWeight == "generator weight * centrality * vz" ? "DY (centrality, v_{z})" :
       mcWeight == "generator weight * centrality * rho * vz" ? "DY (centrality, #rho, v_{z})" :
       mcWeight == "generator weight * rho * vz" ? "DY (#rho, v_{z})" : "DY";
   bool warnedMissingSelections = false;
