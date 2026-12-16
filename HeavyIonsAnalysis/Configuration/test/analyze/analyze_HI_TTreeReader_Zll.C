@@ -7,6 +7,7 @@
 // The original full dimuon analysis is preserved in analyze_HI_TTreeReader_ZMM.C.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -432,6 +433,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 const char* eventWeightFile = "",
                                 bool applyTrigger = true) {
   using namespace zll;
+  using Clock = std::chrono::steady_clock;
+  const auto analysisStart = Clock::now();
+  const auto reportTiming = [](const char* stage, Clock::time_point start, Clock::time_point end) {
+    std::cout << "[Timing] " << stage << ": "
+              << std::chrono::duration<double>(end - start).count() << " s" << std::endl;
+  };
   TH1::SetDefaultSumw2(true);
                    
   // ============================================================
@@ -589,8 +596,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Discover the available R = 0.2, 0.3 and 0.4 jet collections.
   // Validate entry counts per file, since friend chains use entry alignment.
   // Accept a consistent subset of radii, including older lepton-only forests.
+  const auto validationStart = Clock::now();
   auto firstFile = true;
-  std::vector<std::string> validatedFiles;
+  std::vector<std::pair<std::string, Long64_t>> validatedFiles;
   Long64_t nEmptyFiles = 0;
   Long64_t nFilesWithoutDataTrigger = 0;
   Long64_t nEntriesWithoutDataTrigger = 0;
@@ -694,7 +702,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       throw std::runtime_error("Mixed jet schemas in inclusive sample: " + path);
     inclusiveJetPaths = available;
     firstFile = false;
-    validatedFiles.push_back(path);
+    validatedFiles.emplace_back(path, leptons->GetEntries());
   }
 
   if (nEmptyFiles)
@@ -704,7 +712,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (nFilesWithoutDataTrigger)
     std::cout << "Excluded older-menu data files: " << nFilesWithoutDataTrigger
               << "; entries: " << nEntriesWithoutDataTrigger << std::endl;
-  matched_files = std::move(validatedFiles);
+  const auto validationEnd = Clock::now();
+  reportTiming("Input validation", validationStart, validationEnd);
+
+  const auto chainStart = Clock::now();
 
   for (const auto& [r, treePath] : inclusiveJetPaths) {
     inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
@@ -716,23 +727,24 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // ------------------------------------------------------------
   // Chain population and friend-tree alignment
   // ------------------------------------------------------------
-  // Add the same ordered list of files to each chain.
-  for (const auto& path : matched_files) {
-    data.Add(TString(path + leptonTree));
+  // Add the same ordered list of files to each chain, reusing the entry
+  // counts checked above to avoid reopening files just to count entries.
+  for (const auto& [path, nEntries] : validatedFiles) {
+    data.Add(TString(path + leptonTree), nEntries);
     
     if (isPbPb) {
-      hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t");
-      skimanalysis.Add(TString(path) + "/skimanalysis/HltTree");
+      hiFJRhoAnalyzerFinerBins.Add(TString(path) + "/hiFJRhoAnalyzerFinerBins/t", nEntries);
+      skimanalysis.Add(TString(path) + "/skimanalysis/HltTree", nEntries);
     }
     
     if (needsHiTree)
-      HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
+      HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree", nEntries);
 
     if (requireTrigger)
-      hltanalysis.Add(TString(path) + "/hltanalysis/HltTree");
+      hltanalysis.Add(TString(path) + "/hltanalysis/HltTree", nEntries);
 
     for (auto& [r, tree] : inclusiveJetTrees)
-      tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
+      tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)), nEntries);
   }
 
   if (isPbPb) {
@@ -769,6 +781,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Inspect the first tree for WP branches before creating the reader.
   if (!isData && total_events > 0 && (data.LoadTree(0) < 0 || !data.GetTree()))
     throw std::runtime_error("Cannot load the first lepton tree");
+
+  const auto chainEnd = Clock::now();
+  reportTiming("Chain initialization", chainStart, chainEnd);
 
   // ============================================================
   // 4. Branch readers and event-level helpers
@@ -975,6 +990,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   Long64_t nTriggerPassed = 0;
   double sumTriggerPassedGenWeights = 0.0;
   
+  const auto eventLoopStart = Clock::now();
+  reportTiming("Reader and histogram setup", chainEnd, eventLoopStart);
   while (fReader.Next()) {
     // retrieve the normalization info
     const auto genWeight = isData ? 1.0 : **genWeightReader;
@@ -1277,6 +1294,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
     }
   }
+  const auto eventLoopEnd = Clock::now();
+  reportTiming("Event loop", eventLoopStart, eventLoopEnd);
+
   // ============================================================
   // 7. Event-loop validation and ROOT output
   // ============================================================
@@ -1303,6 +1323,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       requireTrigger ? "_HLT" : "",
       eventWeights ? "_rhoVzWeighted" : "");
 
+  const auto outputStart = Clock::now();
   TFile output(outputName, "RECREATE");
   if (output.IsZombie())
     throw std::runtime_error("Cannot create inclusive output file");
@@ -1539,4 +1560,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   }
   output.cd();
   output.Close();
+  const auto outputEnd = Clock::now();
+  reportTiming("ROOT output", outputStart, outputEnd);
+  reportTiming("Total analysis", analysisStart, outputEnd);
 }
