@@ -526,13 +526,20 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     return true;
   };
 
-  const auto passLeptonId = [&](const WorkingPoint& wp, int i){
-    return isMuon ? (*wp[muonIdName].muon)[i] : (*wp[electronIdName].electron)[i] > 0;
-  }
+  const std::string idName = isMuon ? muonIdName : electronIdName;
+  const std::string isolationName = isMuon ? muonIsolationName : electronIsolationName;
+  const std::string idBranch = isMuon ? "recoIDTight" : "ele" + idName;
+  const std::string isolationBranch = (isMuon ? "reco" : "ele") + isolationName;
 
-  const auto passLeptonIsolation = [&](const WorkingPoint& wp, int i){
-    return isMuon ? (*wp[muonIsolationName].muon)[i] : (*wp[electronIsolationName].electron)[i] > 0;
-  }
+  const auto passLeptonId = [&](const std::map<std::string, WorkingPoint>& wp, int i) {
+    const auto& id = wp.at(idName);
+    return isMuon ? (*id.muon)[i] : (*id.electron)[i] > 0;
+  };
+
+  const auto passLeptonIsolation = [&](const std::map<std::string, WorkingPoint>& wp, int i) {
+    const auto& iso = wp.at(isolationName);
+    return isMuon ? (*iso.muon)[i] : (*iso.electron)[i] > 0;
+  };
 
   const TString collision_name = collision_type;
   const TString file_name = sample_name;
@@ -688,6 +695,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
     }
 
+    // ID and isolation are mandatory for the selected pair, in both data and MC.
+    for (const auto& branch : {idBranch, isolationBranch}) {
+      if (!leptons->GetBranch(branch.c_str()))
+        throw std::runtime_error("Missing required lepton working point " + branch + " in " + path);
+    }
+
     std::map<int, std::string> available;
     for (auto r : jetRadii) {
       std::string treePath = Form(isPbPb ? "akCs%dPFJetAnalyzer/t" : "ak%dPFJetAnalyzer/t", r);
@@ -793,7 +806,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   }
 
   // Inspect the first tree for WP branches before creating the reader.
-  if (!isData && total_events > 0 && (data.LoadTree(0) < 0 || !data.GetTree()))
+  if (total_events > 0 && (data.LoadTree(0) < 0 || !data.GetTree()))
     throw std::runtime_error("Cannot load the first lepton tree");
 
   const auto chainEnd = Clock::now();
@@ -863,10 +876,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // ------------------------------------------------------------
   std::map<std::string, WorkingPoint> workingPoints;
 
-  // Initialize readers only for the working-point branches present in the input forest.
-  // The files in a chain are expected to have the same schema.
+  // Data needs only the nominal selection readers. MC also retains the
+  // optional working-point diagnostics from the original analysis.
   auto initWPReader = [&](const std::string& name, const std::string& branch) {
+    if (isData && name != idName && name != isolationName)
+      return;
     if (!data.GetTree()->GetBranch(branch.c_str())) {
+      if (name == idName || name == isolationName)
+        throw std::runtime_error("Missing required lepton working point: " + branch);
       std::cout << "Skipping unavailable WP: " << branch << std::endl;
       return;
     }
@@ -900,6 +917,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
     }
   }
+
+  if (total_events > 0 &&
+      (workingPoints.count(idName) == 0 || workingPoints.count(isolationName) == 0))
+    throw std::runtime_error("Cannot initialize required lepton working-point readers");
 
   // ------------------------------------------------------------
   // Jet readers by radius
@@ -1143,6 +1164,15 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (!std::isfinite(eventWeight))
       throw std::runtime_error("Non-finite event weight");
 
+    // Check WP array alignment before indexing, for data as well as MC.
+    if (*nReco < 0)
+      throw std::runtime_error("Negative reconstructed lepton multiplicity");
+    for (const auto& [name, wp] : workingPoints) {
+      const auto size = isMuon ? wp.muon->GetSize() : wp.electron->GetSize();
+      if (size != static_cast<size_t>(*nReco))
+        throw std::runtime_error("Inconsistent lepton multiplicity for " + name);
+    }
+
     for (const auto& [cenStage, range] : activeCentralityStages) {
       const auto& [min, max] = range;
 
@@ -1157,12 +1187,6 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // ------------------------------------------------------------
       // WP passing fractions conditional on reconstruction, before pair selection.
       if (!isData) {
-        for (auto& [name, wp] : workingPoints) {
-          const auto size = isMuon ? wp.muon->GetSize() : wp.electron->GetSize();
-          if (size != static_cast<size_t>(*nReco))
-            throw std::runtime_error("Inconsistent lepton multiplicity for " + name);
-        }
-
         for (int i = 0; i < *nReco; ++i) {
           hist.h_total_eta.Fill(recoEta[i], eventWeight);
           hist.h_total_pt.Fill(recoPt[i], eventWeight);
@@ -1180,59 +1204,59 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       }
 
       // -----------------------------------------------------------------
-      // Inclusive, kinematic, ID and Isolaton single-lepton distributions
+      // Cumulative single-lepton selections and opposite-sign pairing
       // -----------------------------------------------------------------
-      // Single-lepton diagnostics in every event, before OS pairing.
       auto& inclusiveLeptons = hist.leptonHistograms.at("Inclusive");
       auto& kinematicLeptons = hist.leptonHistograms.at("Kinematic");
       auto& idLeptons = hist.leptonHistograms.at("ID");
       auto& isolationLeptons = hist.leptonHistograms.at("Isolation");
 
+      int iInclusiveMinus = -1, iInclusivePlus = -1;
+      int iSelectedMinus = -1, iSelectedPlus = -1;
+      const auto updatePair = [&](int i, int& minus, int& plus) {
+        if (recoCharge[i] == -1) {
+          if (minus == -1 || recoPt[i] > recoPt[minus])
+            minus = i;
+        } else if (recoCharge[i] == +1) {
+          if (plus == -1 || recoPt[i] > recoPt[plus])
+            plus = i;
+        }
+      };
+
       auto nKinematicLeptons = 0, nIdLeptons = 0, nIsolationLeptons = 0;
       for (auto i = 0; i < *nReco; ++i) {
         TLorentzVector p4;
         p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
+
         inclusiveLeptons.fill(p4, eventWeight);
-        if (passLeptonKinematics(p4)) {
-          kinematicLeptons.fill(p4, eventWeight);
-          ++nKinematicLeptons;
-        }
-        if (passLeptonId(workingPoints, i)) {
-          idLeptons.fill(p4, eventWeight);
-          ++nIdLeptons;
-        }
-        if (passLeptonIsolation(workingPoints, i)) {
-          isolationLeptons.fill(p4, eventWeight);
-          ++nIsolationLeptons;
-        }
+        updatePair(i, iInclusiveMinus, iInclusivePlus);
+
+        if (!passLeptonKinematics(p4))
+          continue;
+        kinematicLeptons.fill(p4, eventWeight);
+        ++nKinematicLeptons;
+
+        if (!passLeptonId(workingPoints, i))
+          continue;
+        idLeptons.fill(p4, eventWeight);
+        ++nIdLeptons;
+
+        if (!passLeptonIsolation(workingPoints, i))
+          continue;
+        isolationLeptons.fill(p4, eventWeight);
+        ++nIsolationLeptons;
+        updatePair(i, iSelectedMinus, iSelectedPlus);
       }
+
+      // Multiplicity diagnostics include events with zero surviving leptons.
       inclusiveLeptons.h_nlepton.Fill(*nReco, eventWeight);
       kinematicLeptons.h_nlepton.Fill(nKinematicLeptons, eventWeight);
       idLeptons.h_nlepton.Fill(nIdLeptons, eventWeight);
       isolationLeptons.h_nlepton.Fill(nIsolationLeptons, eventWeight);
 
-      // ------------------------------------------------------------
-      // Opposite-sign dilepton reconstruction
-      // ------------------------------------------------------------
-      if (*nReco < 2) continue;
-      
-      // Look for the ll pair with highest pT
-      auto iHighPtMinus = -1;
-      auto iHighPtPlus = -1;
-      for (auto i = 0; i < *nReco; ++i) {
-        if(recoCharge[i] == -1){
-          if(iHighPtMinus==-1 || recoPt[i] > recoPt[iHighPtMinus])
-            iHighPtMinus = i; 
-        }
-        else if(recoCharge[i] == +1){
-          if(iHighPtPlus==-1 || recoPt[i] > recoPt[iHighPtPlus])
-            iHighPtPlus = i; 
-        }
-      }
-
-      if(iHighPtMinus==-1 || iHighPtPlus==-1)
+      if (iInclusiveMinus == -1 || iInclusivePlus == -1)
         continue;
-      
+
       // ------------------------------------------------------------
       // Event environment after OS pairing. Reuse these values at every
       // subsequent Z selection stage within this centrality interval.
@@ -1247,35 +1271,29 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       if (centrality_bin)
         hist.h_centrality.Fill(centrality, eventWeight);
 
-      TLorentzVector lMinus, lPlus;
+      const auto leptonP4 = [&](int i) {
+        TLorentzVector p4;
+        p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
+        return p4;
+      };
 
-      lMinus.SetPtEtaPhiM(
-        recoPt[iHighPtMinus],
-        recoEta[iHighPtMinus],
-        recoPhi[iHighPtMinus],
-        leptonMass
-      );
-      lPlus.SetPtEtaPhiM(
-        recoPt[iHighPtPlus],
-        recoEta[iHighPtPlus],
-        recoPhi[iHighPtPlus],
-        leptonMass
-      );
-      
-      // ------------------------------------------------------------
-      // Z candidate selection and selected-pair distributions
-      // ------------------------------------------------------------
-      // Keep the original highest-pT OS pair, without changing its selection.
-      const TLorentzVector Z = lMinus + lPlus;
-      hist.zHistograms.at("Inclusive").fill(Z, avgRho, centrality, vz, eventWeight);
+      // Preserve the original inclusive candidate from all reconstructed
+      // leptons, independently of the selected candidate used downstream.
+      const TLorentzVector inclusiveZ = leptonP4(iInclusiveMinus) + leptonP4(iInclusivePlus);
+      hist.zHistograms.at("Inclusive").fill(inclusiveZ, avgRho, centrality, vz, eventWeight);
 
-      if (!passLeptonKinematics(lMinus) || !passLeptonKinematics(lPlus))
+      if (iSelectedMinus == -1 || iSelectedPlus == -1)
         continue;
+
+      // Choose the highest-pT lepton of each charge among those passing
+      // kinematics, ID and isolation. Use this same pair for Z and jet cuts.
+      const TLorentzVector lMinus = leptonP4(iSelectedMinus);
+      const TLorentzVector lPlus = leptonP4(iSelectedPlus);
+      const TLorentzVector Z = lMinus + lPlus;
 
       hist.zHistograms.at("LeptonSelection").fill(Z, avgRho, centrality, vz, eventWeight);
 
-      // Preserve the original selected-pair lepton distributions separately
-      // from the single-lepton diagnostic population.
+      // Store the selected pair separately from the single-lepton diagnostics.
       auto& pairLeptons = hist.leptonHistograms.at("PairSelection");
       pairLeptons.fill(lMinus, eventWeight);
       pairLeptons.fill(lPlus, eventWeight);
@@ -1535,16 +1553,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (isMuon)
     leptonKinematicSelections.push_back(Form("|#eta^{#mu}| < %g", muonEtaMax));
 
+  auto leptonIdSelections = leptonKinematicSelections;
+  leptonIdSelections.push_back("Lepton ID: " + idName);
+  auto leptonIsolationSelections = leptonIdSelections;
+  leptonIsolationSelections.push_back("Lepton isolation: " + isolationName);
+
   const SelectionList osPairSelections = {
       "Opposite-sign pair (highest p_{T} per charge)"};
-  auto selectedPairSelections = osPairSelections;
-  selectedPairSelections.insert(selectedPairSelections.end(),
-                                leptonKinematicSelections.begin(),
-                                leptonKinematicSelections.end());
+  auto selectedPairSelections = leptonIsolationSelections;
+  selectedPairSelections.push_back("Opposite-sign pair (highest p_{T} per charge among passing leptons)");
 
   const std::map<std::string, SelectionList> leptonSelections = {
       {"Inclusive", inclusiveLeptonSelections},
       {"Kinematic", leptonKinematicSelections},
+      {"ID", leptonIdSelections},
+      {"Isolation", leptonIsolationSelections},
       {"PairSelection", selectedPairSelections}};
   auto zMassSelections = selectedPairSelections;
   zMassSelections.push_back(Form("%g #leq m_{%s} #leq %g GeV",
