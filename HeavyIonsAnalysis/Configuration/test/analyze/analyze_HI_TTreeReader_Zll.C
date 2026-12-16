@@ -430,7 +430,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false,
                                 const char* eventWeightFile = "",
-                                const char* mcTriggerPath = "") {
+                                const char* requiredTriggerPath = "") {
   using namespace zll;
   TH1::SetDefaultSumw2(true);
                    
@@ -518,17 +518,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
   const auto needsHiTree = isPbPb || !isData;
-  const std::string triggerPath = mcTriggerPath ? mcTriggerPath : "";
-  const bool requireMCTrigger = !triggerPath.empty();
-  if (requireMCTrigger) {
-    if (isData || collision_name != "PbPb23")
-      throw std::runtime_error("Optional MC trigger selection is currently defined only for PbPb23 MC");
+  const std::string triggerPath = requiredTriggerPath ? requiredTriggerPath : "";
+  const bool requireTrigger = !triggerPath.empty();
+  if (requireTrigger) {
+    if (collision_name != "PbPb23")
+      throw std::runtime_error("Optional trigger selection is currently defined only for PbPb23");
     const std::string prefix = isMuon ? "HLT_HIL2SingleMu7_v" : "HLT_HIEle20Gsf_v";
     if (triggerPath.compare(0, prefix.size(), prefix) != 0 ||
         triggerPath.size() == prefix.size() ||
         triggerPath.find_first_not_of("0123456789", prefix.size()) != std::string::npos)
       throw std::runtime_error("Specify the exact versioned single-lepton HLT decision branch");
-    std::cout << "Requiring MC trigger: " << triggerPath << std::endl;
+    // The existing electron forests were skimmed with all versions; the
+    // restricted data luminosity is currently established for v10 only.
+    if (isData && isElectron && triggerPath != "HLT_HIEle20Gsf_v10")
+      throw std::runtime_error("The explicit electron data trigger must be v10");
+    std::cout << "Requiring " << (isData ? "data" : "MC") << " trigger: " << triggerPath << std::endl;
   }
 
   // Event environment corrections are optional and only defined for PbPb MC.
@@ -592,6 +596,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Validate entry counts per file, since friend chains use entry alignment.
   // Accept a consistent subset of radii, including older lepton-only forests.
   auto firstFile = true;
+  std::vector<std::string> validatedFiles;
+  Long64_t nFilesWithoutDataTrigger = 0;
+  Long64_t nEntriesWithoutDataTrigger = 0;
   for (const auto& path : matched_files) {
     TDirectory::TContext context;
     std::unique_ptr<TFile> file(TFile::Open(path.c_str(), "READ"));
@@ -626,12 +633,25 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         throw std::runtime_error("Missing primary vertex z in " + path);
     }
 
-    if (requireMCTrigger) {
+    if (requireTrigger) {
       auto* hltTree = file->Get<TTree>("hltanalysis/HltTree");
       if (!hltTree || hltTree->GetEntries() != leptons->GetEntries())
         throw std::runtime_error("Missing or misaligned HLT tree in " + path);
-      if (!hltTree->GetBranch(triggerPath.c_str()))
-        throw std::runtime_error("Missing MC trigger " + triggerPath + " in " + path);
+      if (!hltTree->GetBranch(triggerPath.c_str())) {
+        // TriggerAnalyzer books branches from the first event's menu.
+        // Old electron data menus may contain only v8/v9. Exclude such
+        // files explicitly, never silently accept an absent trigger bit.
+        const bool olderElectronMenu = isData && isElectron &&
+            triggerPath == "HLT_HIEle20Gsf_v10" &&
+            (hltTree->GetBranch("HLT_HIEle20Gsf_v8") ||
+             hltTree->GetBranch("HLT_HIEle20Gsf_v9"));
+        if (!olderElectronMenu)
+          throw std::runtime_error("Missing required trigger " + triggerPath + " in " + path);
+        ++nFilesWithoutDataTrigger;
+        nEntriesWithoutDataTrigger += leptons->GetEntries();
+        std::cout << "Skipping data file with older HLT menu: " << path << std::endl;
+        continue;
+      }
     }
 
     std::map<int, std::string> available;
@@ -662,7 +682,15 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       throw std::runtime_error("Mixed jet schemas in inclusive sample: " + path);
     inclusiveJetPaths = available;
     firstFile = false;
+    validatedFiles.push_back(path);
   }
+
+  if (validatedFiles.empty())
+    throw std::runtime_error("No input files with the requested trigger schema");
+  if (nFilesWithoutDataTrigger)
+    std::cout << "Excluded older-menu data files: " << nFilesWithoutDataTrigger
+              << "; entries: " << nEntriesWithoutDataTrigger << std::endl;
+  matched_files = std::move(validatedFiles);
 
   for (const auto& [r, treePath] : inclusiveJetPaths) {
     inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
@@ -686,7 +714,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (needsHiTree)
       HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
 
-    if (requireMCTrigger)
+    if (requireTrigger)
       hltanalysis.Add(TString(path) + "/hltanalysis/HltTree");
 
     for (auto& [r, tree] : inclusiveJetTrees)
@@ -701,7 +729,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (needsHiTree)
     data.AddFriend(&HiTree, "HiTree");
 
-  if (requireMCTrigger)
+  if (requireTrigger)
     data.AddFriend(&hltanalysis, "hltanalysis");
 
   for (auto& [r, tree] : inclusiveJetTrees)
@@ -716,7 +744,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     throw std::runtime_error("Inclusive lepton/skim chain entry count mismatch");
   if (needsHiTree && HiTree.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/hi chain entry count mismatch");
-  if (requireMCTrigger && hltanalysis.GetEntries() != total_events)
+  if (requireTrigger && hltanalysis.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/HLT chain entry count mismatch");
   
   for (auto& [r, tree] : inclusiveJetTrees) {
@@ -772,10 +800,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   }
 
   // ------------------------------------------------------------
-  // Optional trigger decision (MC only)
+  // Optional trigger decision (data and MC)
   // ------------------------------------------------------------
   std::unique_ptr<TTreeReaderValue<Int_t>> triggerReader;
-  if (requireMCTrigger)
+  if (requireTrigger)
     triggerReader = std::make_unique<TTreeReaderValue<Int_t>>(
         fReader, ("hltanalysis." + triggerPath).c_str());
 
@@ -939,10 +967,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     normalization.fill(genWeight);
 
     // Keep the inclusive generator normalization before the trigger cut.
-    if (requireMCTrigger) {
+    if (requireTrigger) {
       const auto decision = **triggerReader;
+      // In data an unavailable version (-1) is not a passing decision.
+      // MC must have a valid simulated decision for every input event.
+      if (isData && decision == -1)
+        continue;
       if (decision != 0 && decision != 1)
-        throw std::runtime_error("Invalid or unavailable MC trigger decision: " + triggerPath);
+        throw std::runtime_error("Invalid or unavailable trigger decision: " + triggerPath);
       if (decision == 0)
         continue;
       ++nTriggerPassed;
@@ -1239,11 +1271,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (normalization.nEvents != total_events)
     throw std::runtime_error("Incomplete inclusive event loop");
 
-  if (requireMCTrigger) {
+  if (requireTrigger) {
     if (nTriggerPassed == 0)
       throw std::runtime_error("No events passed the required MC trigger");
-    std::cout << "MC trigger passed: " << nTriggerPassed << " / " << normalization.nEvents
-              << "; sum of passing generator weights: " << sumTriggerPassedGenWeights << std::endl;
+    std::cout << (isData ? "Data" : "MC") << " trigger passed: "
+              << nTriggerPassed << " / " << normalization.nEvents
+              << "; sum of passing weights: " << sumTriggerPassedGenWeights << std::endl;
   }
 
   const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
@@ -1253,7 +1286,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       sample_name,
       lepton.c_str(),
       correction_label.c_str(),
-      requireMCTrigger ? "_HLT" : "",
+      requireTrigger ? "_HLT" : "",
       eventWeights ? "_rhoVzWeighted" : "");
 
   TFile output(outputName, "RECREATE");
@@ -1280,10 +1313,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
   TNamed("leptonTree", leptonTree).Write();
   TNamed("inputFileList", input_file_list.c_str()).Write();
-  // Data is already trigger-skimmed upstream. Record the optional MC-only
-  // selection separately from the shared offline selection lists.
-  TNamed("mcTriggerPath", triggerPath.c_str()).Write();
-  if (requireMCTrigger) {
+  // Keep the explicit trigger selection separate from shared offline cuts.
+  TNamed("mcTriggerPath", isData ? "" : triggerPath.c_str()).Write();
+  TNamed("dataTriggerPath", isData ? triggerPath.c_str() : "").Write();
+  if (isData && requireTrigger) {
+    TParameter<Long64_t>("nFilesWithoutDataTrigger", nFilesWithoutDataTrigger).Write();
+    TParameter<Long64_t>("nEntriesWithoutDataTrigger", nEntriesWithoutDataTrigger).Write();
+  }
+  if (requireTrigger) {
     TParameter<Long64_t>("nTriggerPassed", nTriggerPassed).Write();
     TParameter<double>("sumTriggerPassedGenWeights", sumTriggerPassedGenWeights).Write();
   }

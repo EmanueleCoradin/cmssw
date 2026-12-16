@@ -28,6 +28,8 @@ struct StackConfig {
 // Retain the values used for the initial Data/DY comparisons.
 // These are not final certified luminosities for the analyzed subset.
 constexpr double lumiPbPb23ElectronPrime012_pb = 0.000159831242;
+// v10-only: 1.648488076 nb^-1 * 3/32, converted to pb^-1.
+constexpr double lumiPbPb23ElectronV10Prime012_pb = 0.000154545757125;
 constexpr double lumiPbPb23MuonPrime012_pb = 0.000154155276;
 
 // Inclusive PbPb binary-scaling factor, not a centrality-dependent weight.
@@ -56,6 +58,20 @@ inline const std::map<std::string, StackConfig> stackConfigurations = {
       nuclearScalingPbPb,
       {{"DY", "inclusive_PbPb23_signal_DY_v2_10pct_electron_corrected_rhoVzWeighted.root", xsecPbPb23DY_pb}},
       "stack_electron_corrected_rhoVzWeighted.root"}},
+
+    {"PbPb23_Prime012_electron_corrected_HLT",
+     {"inclusive_PbPb23_data_Prime012_v3_electron_corrected_HLT.root",
+      lumiPbPb23ElectronV10Prime012_pb,
+      nuclearScalingPbPb,
+      {{"DY", "inclusive_PbPb23_signal_DY_v2_10pct_electron_corrected_HLT.root", xsecPbPb23DY_pb}},
+      "stack_electron_corrected_HLT.root"}},
+
+    {"PbPb23_Prime012_electron_corrected_HLT_rhoVzWeighted",
+     {"inclusive_PbPb23_data_Prime012_v3_electron_corrected_HLT.root",
+      lumiPbPb23ElectronV10Prime012_pb,
+      nuclearScalingPbPb,
+      {{"DY", "inclusive_PbPb23_signal_DY_v2_10pct_electron_corrected_HLT_rhoVzWeighted.root", xsecPbPb23DY_pb}},
+      "stack_electron_corrected_HLT_rhoVzWeighted.root"}},
 
     {"PbPb23_Prime012_electron_uncorrected",
      {"inclusive_PbPb23_data_Prime012_v3_electron_uncorrected.root",

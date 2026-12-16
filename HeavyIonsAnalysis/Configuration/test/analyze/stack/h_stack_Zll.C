@@ -137,6 +137,11 @@ void checkConfiguration(TFile& dataFile, TFile& mcFile) {
       throw std::runtime_error(std::string("Incompatible analysis metadata: ") + key);
   }
 
+  const auto dataTrigger = readMetadata(dataFile, "dataTriggerPath");
+  const auto mcTrigger = readMetadata(mcFile, "mcTriggerPath");
+  if (!dataTrigger.empty() && dataTrigger != mcTrigger)
+    throw std::runtime_error("Incompatible explicit data and MC trigger selections");
+
   const auto* dataEnergy = dataFile.Get<TParameter<double>>("Metadata/collisionEnergyTeV");
   const auto* mcEnergy = mcFile.Get<TParameter<double>>("Metadata/collisionEnergyTeV");
   if (dataEnergy && mcEnergy && dataEnergy->GetVal() != mcEnergy->GetVal())

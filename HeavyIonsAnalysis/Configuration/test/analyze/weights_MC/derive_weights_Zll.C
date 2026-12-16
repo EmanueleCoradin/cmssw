@@ -51,6 +51,14 @@ void checkInputs(TFile& data, TFile& mc, const std::string& directory) {
       metadata(mc, "eventWeight") != "generator weight")
     throw std::runtime_error("Derive rho weights from the uncorrected analysis outputs");
 
+  // Legacy data outputs were already trigger-skimmed upstream. If an
+  // explicit version was selected in the analyzer, require the same in MC.
+  const auto* dataTrigger = data.Get<TNamed>("Metadata/dataTriggerPath");
+  const auto* mcTrigger = mc.Get<TNamed>("Metadata/mcTriggerPath");
+  if (dataTrigger && std::string(dataTrigger->GetTitle()) != "" &&
+      (!mcTrigger || std::string(dataTrigger->GetTitle()) != mcTrigger->GetTitle()))
+    throw std::runtime_error("Incompatible explicit data and MC trigger selections");
+
   auto& dataSelections = require<TList>(data, directory + "/Selections");
   auto& mcSelections = require<TList>(mc, directory + "/Selections");
   if (dataSelections.GetSize() != mcSelections.GetSize())
@@ -390,6 +398,8 @@ void derive_weights_Zll(const char* dataFileName,
   TNamed("mcFile", mcFileName).Write();
   const auto* trigger = mcFile.Get<TNamed>("Metadata/mcTriggerPath");
   TNamed("mcTriggerPath", trigger ? trigger->GetTitle() : "").Write();
+  const auto* dataTrigger = dataFile.Get<TNamed>("Metadata/dataTriggerPath");
+  TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
   TNamed("emptyBinPolicy", "unity only for empty data and MC; zero data with MC support gives zero").Write();
   TParameter<int>("rhoRebin", rhoRebin).Write();
