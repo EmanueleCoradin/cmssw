@@ -77,28 +77,30 @@ void normalize(TH2D& h) {
   h.GetZaxis()->SetTitle("Fraction of events per bin");
 }
 
-// Direct ratio of the two unit-normalized joint densities. No smoothing,
-// clipping, extrapolation or independent centrality/rho weights.
-std::unique_ptr<TH2D> derive(TH2D& data, TH2D& mc, bool allowZeroNetMC) {
+// Direct ratio of the two unit-normalized joint densities. In the opt-in
+// diagnostic mode, nonpositive MC cells are masked and the remaining
+// weights are rescaled globally to preserve the original signed MC yield.
+std::unique_ptr<TH2D> derive(TH2D& data, TH2D& mc, bool allowNonPositiveMC) {
   checkAxis(*data.GetXaxis(), *mc.GetXaxis());
   checkAxis(*data.GetYaxis(), *mc.GetYaxis());
-  int invalid = 0, unsupported = 0, cancelled = 0, empty = 0, zeroData = 0;
+  int invalid = 0, negative = 0, unsupported = 0, cancelled = 0, empty = 0, zeroData = 0;
   for (int ix = 0; ix <= data.GetNbinsX() + 1; ++ix) {
     for (int iz = 0; iz <= data.GetNbinsY() + 1; ++iz) {
       const int bin = data.GetBin(ix, iz);
       const double d = data.GetBinContent(bin), m = mc.GetBinContent(bin);
       const double de = data.GetBinError(bin), me = mc.GetBinError(bin);
       const bool bad = !std::isfinite(d) || !std::isfinite(m) ||
-                       !std::isfinite(de) || !std::isfinite(me) || d < 0.0 || m < 0.0;
+                       !std::isfinite(de) || !std::isfinite(me) || d < 0.0;
       const bool noSupport = m == 0.0 && d > 0.0;
       const bool zeroNet = m == 0.0 && d == 0.0 && me != 0.0;
       if (bad) ++invalid;
+      if (m < 0.0) ++negative;
       if (noSupport) ++unsupported;
       if (zeroNet) ++cancelled;
       if (m == 0.0 && d == 0.0 && me == 0.0) ++empty;
       if (m > 0.0 && d == 0.0) ++zeroData;
-      if (bad || noSupport || zeroNet) {
-        std::cerr << (bad || noSupport || !allowZeroNetMC ? "WARNING: " : "Zero-net fallback: ")
+      if (bad || m < 0.0 || noSupport || zeroNet) {
+        std::cerr << (bad || !allowNonPositiveMC ? "WARNING: " : "Zero-weight fallback: ")
                   << "rho bin " << ix << " ["
                   << data.GetXaxis()->GetBinLowEdge(ix) << ", "
                   << data.GetXaxis()->GetBinUpEdge(ix) << "), centrality bin "
@@ -108,11 +110,11 @@ std::unique_ptr<TH2D> derive(TH2D& data, TH2D& mc, bool allowZeroNetMC) {
       }
     }
   }
-  std::cout << "Joint bins: invalid/negative=" << invalid
-            << ", data without MC support=" << unsupported
+  std::cout << "Joint bins: invalid=" << invalid << ", negative MC=" << negative
+            << ", data with zero MC yield=" << unsupported
             << ", cancelled MC with zero data=" << cancelled
             << ", empty=" << empty << ", populated MC with zero data=" << zeroData << std::endl;
-  if (invalid || unsupported || (cancelled && !allowZeroNetMC))
+  if (invalid || (!allowNonPositiveMC && (negative || unsupported || cancelled)))
     throw std::runtime_error("Cannot derive joint weights: inspect listed bins or use coarser binning");
 
   normalize(data);
@@ -125,9 +127,12 @@ std::unique_ptr<TH2D> derive(TH2D& data, TH2D& mc, bool allowZeroNetMC) {
   double correctedFraction = 0.0;
   for (int bin = 0; bin < weights->GetNcells(); ++bin) {
     const double m = mc.GetBinContent(bin);
-    // Truly empty cells use unity; cancelled cells use zero only if enabled.
-    if (m == 0.0) {
-      weights->SetBinContent(bin, mc.GetBinError(bin) == 0.0 ? 1.0 : 0.0);
+    // Keep unity for genuinely empty cells. Mask all other nonpositive
+    // MC cells when the diagnostic fallback is enabled.
+    if (m <= 0.0) {
+      const bool emptyCell = m == 0.0 && data.GetBinContent(bin) == 0.0 &&
+                             mc.GetBinError(bin) == 0.0;
+      weights->SetBinContent(bin, emptyCell ? 1.0 : 0.0);
       weights->SetBinError(bin, 0.0);
     }
     const double w = weights->GetBinContent(bin);
@@ -135,8 +140,25 @@ std::unique_ptr<TH2D> derive(TH2D& data, TH2D& mc, bool allowZeroNetMC) {
       throw std::runtime_error("Invalid joint weight");
     correctedFraction += m * w;
   }
-  if (std::abs(correctedFraction - 1.0) > 1e-10)
-    throw std::runtime_error("Joint weights do not preserve the inclusive MC yield");
+  if (!std::isfinite(correctedFraction) || correctedFraction <= 0.0 ||
+      correctedFraction > 1.0 + 1e-10)
+    throw std::runtime_error("Invalid supported data fraction");
+  if (std::abs(correctedFraction - 1.0) > 1e-10) {
+    if (!allowNonPositiveMC)
+      throw std::runtime_error("Joint weights do not preserve the inclusive MC yield");
+    // Preserve total signed MC yield by normalizing the supported data
+    // shape to unity. Keep masked and genuinely empty cells unchanged.
+    const double scale = 1.0 / correctedFraction;
+    for (int bin = 0; bin < weights->GetNcells(); ++bin) {
+      if (mc.GetBinContent(bin) > 0.0) {
+        weights->SetBinContent(bin, weights->GetBinContent(bin) * scale);
+        weights->SetBinError(bin, weights->GetBinError(bin) * scale);
+      }
+    }
+    std::cout << "Supported-cell weight renormalization: " << scale << std::endl;
+  }
+  std::cout << "Data fraction without positive MC support: "
+            << 1.0 - correctedFraction << std::endl;
   return weights;
 }
 
@@ -187,7 +209,7 @@ void derive_joint_weights_Zll(const char* dataFileName,
                              int centralityRebin = 10,
                              const char* zStage = "MassSelection",
                              int vzRebin = 2,
-                             bool allowZeroNetMC = false) {
+                             bool allowNonPositiveMC = false) {
   using namespace zllweights;
   using namespace zlljointweights;
   const std::string stage = zStage;
@@ -225,19 +247,39 @@ void derive_joint_weights_Zll(const char* dataFileName,
   std::cout << "Derivation histogram: " << jointPath << "\n"
             << "Joint lookup: " << data->GetNbinsX() << " rho bins x "
             << data->GetNbinsY() << " centrality bins (plus flows)" << std::endl;
-  auto weights = derive(*data, *mc, allowZeroNetMC);
+  auto weights = derive(*data, *mc, allowNonPositiveMC);
   auto corrected = apply(mcJoint, *weights, rhoRebin, centralityRebin);
 
-  // Validate exact closure in the actual coarse lookup cells before vz.
+  // Check closure against the data restricted to positive MC support.
+  // Keep the full data as the reference in all output closure histograms.
   auto closure = projectRhoCentrality(*corrected, "joint_closure_check", rhoRebin, centralityRebin);
   normalize(*closure);
-  double maxDifference = 0.0;
-  for (int i = 0; i < closure->GetNcells(); ++i)
-    maxDifference = std::max(maxDifference,
-        std::abs(closure->GetBinContent(i) - data->GetBinContent(i)));
-  if (!std::isfinite(maxDifference) || maxDifference > 1e-10)
-    throw std::runtime_error("Joint correction does not close in the lookup bins");
-  std::cout << "Maximum joint bin fraction difference before vz: " << maxDifference << std::endl;
+  double supportedFraction = 0.0, unsupportedFraction = 0.0;
+  for (int i = 0; i < data->GetNcells(); ++i) {
+    if (mc->GetBinContent(i) > 0.0)
+      supportedFraction += data->GetBinContent(i);
+    else
+      unsupportedFraction += data->GetBinContent(i);
+  }
+  if (!std::isfinite(supportedFraction) || supportedFraction <= 0.0)
+    throw std::runtime_error("No supported data fraction");
+  double maxDifference = 0.0, maxSupportedDifference = 0.0;
+  for (int i = 0; i < closure->GetNcells(); ++i) {
+    const double value = closure->GetBinContent(i);
+    const double target = mc->GetBinContent(i) > 0.0 ?
+        data->GetBinContent(i) / supportedFraction : 0.0;
+    if (!std::isfinite(value))
+      throw std::runtime_error("Non-finite joint closure bin");
+    maxDifference = std::max(maxDifference, std::abs(value - data->GetBinContent(i)));
+    maxSupportedDifference = std::max(maxSupportedDifference, std::abs(value - target));
+  }
+  if (maxSupportedDifference > 1e-10)
+    throw std::runtime_error("Joint correction does not close on positive MC support");
+  std::cout << "Excluded data yield: " << unsupportedFraction * dataIntegral
+            << " (" << 100.0 * unsupportedFraction << "%)\n"
+            << "Maximum joint bin fraction difference before vz (full data): " << maxDifference << "\n"
+            << "Maximum joint bin fraction difference before vz (supported data): "
+            << maxSupportedDifference << std::endl;
 
   std::unique_ptr<TH1D> vzData(dataJoint.ProjectionY("h_vz_data",
       0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsZ() + 1, "e"));
@@ -296,19 +338,22 @@ void derive_joint_weights_Zll(const char* dataFileName,
   const auto* dataTrigger = dataFile.Get<TNamed>("Metadata/dataTriggerPath");
   TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate flows; included in normalization").Write();
-  TNamed("emptyBinPolicy", allowZeroNetMC ?
-      "unity for truly empty cells; zero for cancelled MC with zero data; unsupported data or negative yields rejected" :
+  TNamed("emptyBinPolicy", allowNonPositiveMC ?
+      "unity for truly empty cells; zero for other nonpositive MC cells; supported weights renormalized to preserve signed MC yield" :
       "unity for truly empty cells; unsupported data, cancelled MC or negative yields rejected").Write();
   TNamed("closureUncertainty", "ROOT Sumw2; fixed joint and vz lookups, no weight uncertainty propagation").Write();
   TParameter<int>("rhoRebin", rhoRebin).Write();
   TParameter<int>("centralityRebin", centralityRebin).Write();
   TParameter<int>("vzRebin", vzRebin).Write();
-  TParameter<int>("allowZeroNetMC", allowZeroNetMC).Write();
+  TParameter<int>("allowNonPositiveMC", allowNonPositiveMC).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
   TParameter<double>("mcIntegral", mcIntegral).Write();
   TParameter<double>("jointCorrectedMCIntegral", correctedIntegral).Write();
   TParameter<double>("jointVzCorrectedMCIntegral", finalIntegral).Write();
   TParameter<double>("maxJointClosureDifference", maxDifference).Write();
+  TParameter<double>("maxSupportedJointClosureDifference", maxSupportedDifference).Write();
+  TParameter<double>("unsupportedDataFraction", unsupportedFraction).Write();
+  TParameter<double>("unsupportedDataYield", unsupportedFraction * dataIntegral).Write();
   require<TList>(dataFile, directory + "/Selections").Write("Selections", TObject::kSingleKey);
   output.Close();
   std::cout << "Wrote joint rho-centrality and vz weights to " << outputFileName << std::endl;
