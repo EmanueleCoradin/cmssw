@@ -1,4 +1,4 @@
-// Derive preliminary centrality-inclusive rho and vertex-z shape weights from Zll histograms.
+// Derive preliminary sequential centrality (optional), rho and vertex-z shape weights from Zll histograms.
 // No HiForest access, luminosity normalization or event selection is performed here.
 #include <cmath>
 #include <limits>
@@ -280,7 +280,7 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // rhoRebin and vzRebin must divide their original axis bin counts; the
 // defaults preserve both axes. Flow bins remain separate and are included
 // in the normalization and the weight lookup.
-// centralityRebin = 0 disables the optional third, centrality-only correction.
+// centralityRebin = 0 disables the optional first, centrality-only correction.
 // A positive factor groups centrality bins (5% intervals for factor 10).
 // Default to the full Z candidate selection, before any jet requirements.
 void derive_weights_Zll(const char* dataFileName,
@@ -321,19 +321,11 @@ void derive_weights_Zll(const char* dataFileName,
   if (rhoRebin <= 0 || dataSource.GetNbinsX() % rhoRebin != 0)
     throw std::runtime_error("rhoRebin must be a positive divisor of the rho bin count");
 
-  auto data = cloneHistogram(dataSource, "h_rho_data");
-  auto mc = cloneHistogram(mcSource, "h_rho_mc");
-  if (rhoRebin > 1) {
-    data->Rebin(rhoRebin);
-    mc->Rebin(rhoRebin);
-  }
-
-  const double dataIntegral = data->Integral(0, data->GetNbinsX() + 1);
-  const double mcIntegral = mc->Integral(0, mc->GetNbinsX() + 1);
+  const double dataIntegral = dataSource.Integral(0, dataSource.GetNbinsX() + 1);
+  const double mcIntegral = mcSource.Integral(0, mcSource.GetNbinsX() + 1);
   std::cout << "Derivation histogram: " << histPath << std::endl;
-  auto weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho");
 
-  // Evaluate closure in centrality and vz before any further forest access.
+  // Evaluate closure in centrality, rho and vz before any further forest access.
   const auto jointPath = directory + "/h3_avg_rho_vs_vz_vs_centrality";
   auto& dataJoint = require<TH3D>(dataFile, jointPath);
   auto& mcJoint = require<TH3D>(mcFile, jointPath);
@@ -345,17 +337,56 @@ void derive_weights_Zll(const char* dataFileName,
   checkAxis(*dataJoint.GetZaxis(), *mcJoint.GetZaxis());
   if (centralityRebin < 0 || (centralityRebin > 0 && dataJoint.GetNbinsZ() % centralityRebin != 0))
     throw std::runtime_error("centralityRebin must be zero or a positive divisor of the centrality bin count");
-  if (dataJoint.GetSumw2N() == 0)
-    throw std::runtime_error("Missing data joint histogram Sumw2");
-  auto correctedJoint = reweightJoint(mcJoint, *weights, WeightAxis::Rho, "h3_mc_rho_corrected");
+  if (dataJoint.GetSumw2N() == 0 || mcJoint.GetSumw2N() == 0)
+    throw std::runtime_error("Missing joint histogram Sumw2");
 
-  // Derive vz from the rho-corrected MC using the same Z population.
+  // Optional first correction: centrality from the original MC.
+  std::unique_ptr<TH1D> cenData, cenMC, cenWeights;
+  std::unique_ptr<TH3D> cenCorrectedJoint;
+  if (centralityRebin > 0) {
+    cenData.reset(dataJoint.ProjectionZ("h_centrality_data",
+        0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsY() + 1, "e"));
+    cenData->SetDirectory(nullptr);
+    cenMC.reset(mcJoint.ProjectionZ("h_centrality_mc",
+        0, mcJoint.GetNbinsX() + 1, 0, mcJoint.GetNbinsY() + 1, "e"));
+    cenMC->SetDirectory(nullptr);
+    if (centralityRebin > 1) {
+      cenData->Rebin(centralityRebin);
+      cenMC->Rebin(centralityRebin);
+    }
+    std::cout << "Centrality derivation bins: " << cenData->GetNbinsX()
+              << " (rebin factor " << centralityRebin << ")" << std::endl;
+    cenWeights = deriveShapeWeights(*cenData, *cenMC, "h_weight_centrality", "centrality");
+    cenCorrectedJoint = reweightJoint(mcJoint, *cenWeights, WeightAxis::Centrality,
+                                      "h3_mc_centrality_corrected");
+  }
+
+  // Derive rho from the centrality-corrected MC when enabled. Otherwise
+  // preserve the original centrality-inclusive rho derivation.
+  auto& rhoInputJoint = cenCorrectedJoint ? *cenCorrectedJoint : mcJoint;
+  auto data = cloneHistogram(dataSource, "h_rho_data");
+  auto mc = cloneHistogram(mcSource, "h_rho_mc");
+  if (cenCorrectedJoint) {
+    mc.reset(rhoInputJoint.ProjectionX("h_rho_mc_centrality_corrected",
+        0, rhoInputJoint.GetNbinsY() + 1, 0, rhoInputJoint.GetNbinsZ() + 1, "e"));
+    mc->SetDirectory(nullptr);
+  }
+  if (rhoRebin > 1) {
+    data->Rebin(rhoRebin);
+    mc->Rebin(rhoRebin);
+  }
+  auto weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho");
+  auto correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
+      cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
+
+  // Derive vz from the MC after the preceding corrections.
   // Rebin only the projected vertex distributions if requested; the
   // joint distributions retain their original resolution for diagnostics.
   std::unique_ptr<TH1D> vzData(dataJoint.ProjectionY("h_vz_data",
       0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsZ() + 1, "e"));
   vzData->SetDirectory(nullptr);
-  std::unique_ptr<TH1D> vzMC(correctedJoint->ProjectionY("h_vz_mc_rho_corrected",
+  std::unique_ptr<TH1D> vzMC(correctedJoint->ProjectionY(
+      cenWeights ? "h_vz_mc_centrality_rho_corrected" : "h_vz_mc_rho_corrected",
       0, correctedJoint->GetNbinsX() + 1, 0, correctedJoint->GetNbinsZ() + 1, "e"));
   vzMC->SetDirectory(nullptr);
   if (vzRebin > 1) {
@@ -366,29 +397,7 @@ void derive_weights_Zll(const char* dataFileName,
             << " (rebin factor " << vzRebin << ")" << std::endl;
   auto vzWeights = deriveShapeWeights(*vzData, *vzMC, "h_weight_vz", "vz");
   auto finalJoint = reweightJoint(*correctedJoint, *vzWeights, WeightAxis::Vertex,
-                                  "h3_mc_rho_vz_corrected");
-
-  // Optional third one-dimensional correction, derived from the rho-vz
-  // corrected MC. Preserve the earlier maps and closures for comparison.
-  std::unique_ptr<TH1D> cenData, cenMC, cenWeights;
-  std::unique_ptr<TH3D> cenCorrectedJoint;
-  if (centralityRebin > 0) {
-    cenData.reset(dataJoint.ProjectionZ("h_centrality_data",
-        0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsY() + 1, "e"));
-    cenData->SetDirectory(nullptr);
-    cenMC.reset(finalJoint->ProjectionZ("h_centrality_mc_rho_vz_corrected",
-        0, finalJoint->GetNbinsX() + 1, 0, finalJoint->GetNbinsY() + 1, "e"));
-    cenMC->SetDirectory(nullptr);
-    if (centralityRebin > 1) {
-      cenData->Rebin(centralityRebin);
-      cenMC->Rebin(centralityRebin);
-    }
-    std::cout << "Centrality derivation bins: " << cenData->GetNbinsX()
-              << " (rebin factor " << centralityRebin << ")" << std::endl;
-    cenWeights = deriveShapeWeights(*cenData, *cenMC, "h_weight_centrality", "centrality");
-    cenCorrectedJoint = reweightJoint(*finalJoint, *cenWeights, WeightAxis::Centrality,
-                                      "h3_mc_rho_vz_centrality_corrected");
-  }
+      cenWeights ? "h3_mc_centrality_rho_vz_corrected" : "h3_mc_rho_vz_corrected");
 
   // All sequential shape corrections must preserve the original selected
   // MC yield, including the flow bins of every axis.
@@ -402,7 +411,7 @@ void derive_weights_Zll(const char* dataFileName,
       std::abs(rhoCorrectedIntegral / mcIntegral - 1.0) > 1e-10 ||
       std::abs(finalIntegral / mcIntegral - 1.0) > 1e-10)
     throw std::runtime_error("Joint corrections do not preserve the inclusive MC yield");
-  const double cenCorrectedIntegral = cenCorrectedJoint ? integral(*cenCorrectedJoint) : finalIntegral;
+  const double cenCorrectedIntegral = cenCorrectedJoint ? integral(*cenCorrectedJoint) : mcIntegral;
   if (!std::isfinite(cenCorrectedIntegral) ||
       std::abs(cenCorrectedIntegral / mcIntegral - 1.0) > 1e-10)
     throw std::runtime_error("Centrality correction does not preserve the inclusive MC yield");
@@ -432,11 +441,14 @@ void derive_weights_Zll(const char* dataFileName,
   finalJoint->Write();
   writeClosureProjections(dataJoint, "data");
   writeClosureProjections(mcJoint, "mc_before");
-  writeClosureProjections(*correctedJoint, "mc_after");
-  writeClosureProjections(*finalJoint, "mc_after_rho_vz");
   if (cenCorrectedJoint) {
     cenCorrectedJoint->Write();
-    writeClosureProjections(*cenCorrectedJoint, "mc_after_rho_vz_centrality");
+    writeClosureProjections(*cenCorrectedJoint, "mc_after_centrality");
+    writeClosureProjections(*correctedJoint, "mc_after_centrality_rho");
+    writeClosureProjections(*finalJoint, "mc_after_centrality_rho_vz");
+  } else {
+    writeClosureProjections(*correctedJoint, "mc_after");
+    writeClosureProjections(*finalJoint, "mc_after_rho_vz");
   }
   output.cd();
 
@@ -444,7 +456,7 @@ void derive_weights_Zll(const char* dataFileName,
   if (!meta)
     throw std::runtime_error("Cannot create weight metadata");
   meta->cd();
-  TNamed("weightType", cenWeights ? "sequential rho, vz and centrality shapes; preliminary" :
+  TNamed("weightType", cenWeights ? "sequential centrality, rho and vz shapes; preliminary" :
       "centrality-inclusive sequential rho and vz shapes; preliminary").Write();
   TNamed("collisionType", metadata(dataFile, "collisionType").c_str()).Write();
   TNamed("collisionSystem", "PbPb").Write();
@@ -468,18 +480,21 @@ void derive_weights_Zll(const char* dataFileName,
   TParameter<int>("vzRebin", vzRebin).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
   TParameter<double>("mcIntegral", mcIntegral).Write();
-  TParameter<double>("correctedMCIntegral", rhoCorrectedIntegral).Write();
-  TParameter<double>("rhoVzCorrectedMCIntegral", finalIntegral).Write();
   if (cenWeights) {
     TParameter<int>("centralityRebin", centralityRebin).Write();
-    TParameter<double>("rhoVzCentralityCorrectedMCIntegral", cenCorrectedIntegral).Write();
+    TParameter<double>("centralityCorrectedMCIntegral", cenCorrectedIntegral).Write();
+    TParameter<double>("centralityRhoCorrectedMCIntegral", rhoCorrectedIntegral).Write();
+    TParameter<double>("centralityRhoVzCorrectedMCIntegral", finalIntegral).Write();
+  } else {
+    TParameter<double>("correctedMCIntegral", rhoCorrectedIntegral).Write();
+    TParameter<double>("rhoVzCorrectedMCIntegral", finalIntegral).Write();
   }
   // The event-level reader intentionally rejects the new order until its
   // centrality lookup is implemented and validated.
-  TNamed("correctionOrder", cenWeights ? "rho then vz then centrality" :
+  TNamed("correctionOrder", cenWeights ? "centrality then rho then vz" :
       "rho then vz from rho-corrected MC").Write();
   require<TList>(dataFile, directory + "/Selections").Write("Selections", TObject::kSingleKey);
   output.Close();
-  std::cout << (cenWeights ? "Wrote rho, vz and centrality weights to " : "Wrote rho and vz weights to ")
+  std::cout << (cenWeights ? "Wrote centrality, rho and vz weights to " : "Wrote rho and vz weights to ")
             << outputFileName << std::endl;
 }
