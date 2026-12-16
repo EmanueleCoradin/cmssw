@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -33,6 +34,7 @@
 #include "TParameter.h"
 #include "TString.h"
 #include "TTree.h"
+#include "TTreeCache.h"
 #include "TTreeReader.h"
 #include "TTreeReaderArray.h"
 #include "TTreeReaderValue.h"
@@ -990,9 +992,88 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   Long64_t nTriggerPassed = 0;
   double sumTriggerPassedGenWeights = 0.0;
   
+  // Inspect the existing caches at the end of each input file, without
+  // creating a cache or forcing a tree/file to load.
+  struct CacheProfile {
+    TChain* chain;
+    Long64_t samples = 0;
+    Long64_t withCache = 0;
+    Int_t minBuffer = 0;
+    Int_t maxBuffer = 0;
+
+    void sample() {
+      ++samples;
+      auto* tree = chain->GetTree();
+      auto* file = tree ? tree->GetCurrentFile() : nullptr;
+      const auto* cache = file ? tree->GetReadCache(file, false) : nullptr;
+      if (!cache)
+        return;
+      const auto size = cache->GetBufferSize();
+      minBuffer = withCache == 0 ? size : std::min(minBuffer, size);
+      maxBuffer = std::max(maxBuffer, size);
+      ++withCache;
+    }
+  };
+
+  std::map<std::string, CacheProfile> cacheProfiles;
+  cacheProfiles.emplace("leptons", CacheProfile{&data});
+  if (isPbPb) {
+    cacheProfiles.emplace("rho", CacheProfile{&hiFJRhoAnalyzerFinerBins});
+    cacheProfiles.emplace("skim", CacheProfile{&skimanalysis});
+  }
+  if (needsHiTree)
+    cacheProfiles.emplace("HiTree", CacheProfile{&HiTree});
+  if (requireTrigger)
+    cacheProfiles.emplace("HLT", CacheProfile{&hltanalysis});
+  for (const auto& [r, tree] : inclusiveJetTrees)
+    cacheProfiles.emplace("jetTreeR0" + std::to_string(r), CacheProfile{tree.get()});
+
+  // Validated file boundaries are known in advance. Sampling before Next()
+  // at a boundary also handles events rejected by an early continue.
+  size_t profileFileIndex = 0;
+  Long64_t profileFileEnd = validatedFiles.front().second;
+  Long64_t nextCalls = 0;
+  Long64_t fileStarts = 0;
+  Int_t previousTreeNumber = -1;
+  double nextWall = 0.0;
+  double fileStartNextWall = 0.0;
+  double maxFileStartNextWall = 0.0;
+
+  reportTiming("Reader and histogram setup", chainEnd, Clock::now());
+  const auto bytesReadStart = TFile::GetFileBytesRead();
+  const auto readCallsStart = TFile::GetFileReadCalls();
+  const auto cpuStart = std::clock();
   const auto eventLoopStart = Clock::now();
-  reportTiming("Reader and histogram setup", chainEnd, eventLoopStart);
-  while (fReader.Next()) {
+
+  while (true) {
+    if (profileFileIndex < validatedFiles.size() &&
+        normalization.nEvents == profileFileEnd) {
+      for (auto& [name, profile] : cacheProfiles)
+        profile.sample();
+      ++profileFileIndex;
+      if (profileFileIndex < validatedFiles.size())
+        profileFileEnd += validatedFiles[profileFileIndex].second;
+    }
+
+    const auto nextStart = Clock::now();
+    const bool hasEntry = fReader.Next();
+    const auto nextSeconds = std::chrono::duration<double>(Clock::now() - nextStart).count();
+    ++nextCalls;
+    nextWall += nextSeconds;
+    if (!hasEntry)
+      break;
+
+    // This is the time of Next() on the first event of each physical
+    // input file, including the first file. It is not a pure open timer:
+    // it includes reader/proxy setup and synchronization of friend trees.
+    const auto treeNumber = data.GetTreeNumber();
+    if (treeNumber != previousTreeNumber) {
+      ++fileStarts;
+      fileStartNextWall += nextSeconds;
+      maxFileStartNextWall = std::max(maxFileStartNextWall, nextSeconds);
+      previousTreeNumber = treeNumber;
+    }
+
     // retrieve the normalization info
     const auto genWeight = isData ? 1.0 : **genWeightReader;
     normalization.fill(genWeight);
@@ -1295,7 +1376,56 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     }
   }
   const auto eventLoopEnd = Clock::now();
+  const auto cpuEnd = std::clock();
+  const auto bytesRead = TFile::GetFileBytesRead() - bytesReadStart;
+  const auto readCalls = TFile::GetFileReadCalls() - readCallsStart;
+  const auto loopWall = std::chrono::duration<double>(eventLoopEnd - eventLoopStart).count();
+
   reportTiming("Event loop", eventLoopStart, eventLoopEnd);
+  std::cout << "[Profile] Events processed: " << normalization.nEvents << std::endl;
+  if (cpuStart != static_cast<std::clock_t>(-1) && cpuEnd != static_cast<std::clock_t>(-1)) {
+    const auto cpuSeconds = static_cast<double>(cpuEnd - cpuStart) / CLOCKS_PER_SEC;
+    std::cout << "[Profile] Event loop CPU: " << cpuSeconds << " s" << std::endl;
+    if (loopWall > 0) {
+      std::cout << "[Profile] CPU / wall: " << 100.0 * cpuSeconds / loopWall << " %" << std::endl;
+      std::cout << "[Profile] Wall minus process CPU: " << loopWall - cpuSeconds
+                << " s (not a direct I/O wait measurement)" << std::endl;
+    }
+  }
+
+  std::cout << "[Profile] TTreeReader::Next calls (including final call): " << nextCalls << std::endl;
+  std::cout << "[Profile] TTreeReader::Next wall: " << nextWall << " s" << std::endl;
+  std::cout << "[Profile] First-entry Next calls (including first file): " << fileStarts << std::endl;
+  std::cout << "[Profile] First-entry Next wall (subset of Next): " << fileStartNextWall
+            << " s; max " << maxFileStartNextWall << " s" << std::endl;
+  std::cout << "[Profile] Other Next wall: " << nextWall - fileStartNextWall << " s" << std::endl;
+  std::cout << "[Profile] Outside Next wall (body + profiling): " << loopWall - nextWall
+            << " s" << std::endl;
+
+  // ROOT process-wide deltas include the reads from every active friend
+  // chain. They are not counts of XRootD requests or wire bytes.
+  std::cout << "[Profile] ROOT bytes read: " << bytesRead << " ("
+            << bytesRead / 1.e6 << " MB)" << std::endl;
+  std::cout << "[Profile] ROOT read calls: " << readCalls << std::endl;
+  if (readCalls > 0)
+    std::cout << "[Profile] Mean bytes per ROOT read call: "
+              << static_cast<double>(bytesRead) / readCalls << std::endl;
+  if (loopWall > 0) {
+    std::cout << "[Profile] ROOT read throughput: " << bytesRead / (1.e6 * loopWall)
+              << " MB/s (event-loop wall)" << std::endl;
+    std::cout << "[Profile] Event throughput: " << normalization.nEvents / loopWall
+              << " events/s" << std::endl;
+  }
+
+  std::cout << "[Profile] Read caches at input-file ends (actual buffer sizes):" << std::endl;
+  for (const auto& [name, profile] : cacheProfiles) {
+    std::cout << "[Profile]   " << name << ": " << profile.withCache << "/"
+              << profile.samples << " snapshots with cache";
+    if (profile.withCache > 0)
+      std::cout << "; min/max buffer " << profile.minBuffer / 1.e6 << "/"
+                << profile.maxBuffer / 1.e6 << " MB";
+    std::cout << std::endl;
+  }
 
   // ============================================================
   // 7. Event-loop validation and ROOT output
