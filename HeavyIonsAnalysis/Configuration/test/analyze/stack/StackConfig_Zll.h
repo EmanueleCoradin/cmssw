@@ -87,6 +87,20 @@ inline const std::map<std::string, StackConfig> stackConfigurations = {
       {{"DY", "inclusive_PbPb23_signal_DY_raffaele_10pct_muon_uncorrected.root", xsecPbPb23DY_pb}},
       "stack_muon.root"}},
 
+    {"PbPb23_Prime012_muon_HLT",
+     {"inclusive_PbPb23_data_raffaele_Prime012_muon_uncorrected_HLT.root",
+      lumiPbPb23MuonPrime012_pb,
+      nuclearScalingPbPb,
+      {{"DY", "inclusive_PbPb23_signal_DY_raffaele_10pct_muon_uncorrected_HLT.root", xsecPbPb23DY_pb}},
+      "stack_muon_HLT.root"}},
+
+    {"PbPb23_Prime012_muon_HLT_rhoVzWeighted",
+     {"inclusive_PbPb23_data_raffaele_Prime012_muon_uncorrected_HLT.root",
+      lumiPbPb23MuonPrime012_pb,
+      nuclearScalingPbPb,
+      {{"DY", "inclusive_PbPb23_signal_DY_raffaele_10pct_muon_uncorrected_HLT_rhoVzWeighted.root", xsecPbPb23DY_pb}},
+      "stack_muon_HLT_rhoVzWeighted.root"}},
+
     {"PbPb23_Prime012_muon_rhoVzWeighted",
      {"inclusive_PbPb23_data_raffaele_Prime012_muon_uncorrected.root",
       lumiPbPb23MuonPrime012_pb,

@@ -430,7 +430,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false,
                                 const char* eventWeightFile = "",
-                                const char* requiredTriggerPath = "") {
+                                bool applyTrigger = true) {
   using namespace zll;
   TH1::SetDefaultSumw2(true);
                    
@@ -518,22 +518,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
   const auto needsHiTree = isPbPb || !isData;
-  const std::string triggerPath = requiredTriggerPath ? requiredTriggerPath : "";
-  const bool requireTrigger = !triggerPath.empty();
-  if (requireTrigger) {
-    if (collision_name != "PbPb23")
-      throw std::runtime_error("Optional trigger selection is currently defined only for PbPb23");
-    const std::string prefix = isMuon ? "HLT_HIL2SingleMu7_v" : "HLT_HIEle20Gsf_v";
-    if (triggerPath.compare(0, prefix.size(), prefix) != 0 ||
-        triggerPath.size() == prefix.size() ||
-        triggerPath.find_first_not_of("0123456789", prefix.size()) != std::string::npos)
-      throw std::runtime_error("Specify the exact versioned single-lepton HLT decision branch");
-    // The existing electron forests were skimmed with all versions; the
-    // restricted data luminosity is currently established for v10 only.
-    if (isData && isElectron && triggerPath != "HLT_HIEle20Gsf_v10")
-      throw std::runtime_error("The explicit electron data trigger must be v10");
+  // Nominal PbPb 2023 single-lepton triggers, common to data and MC.
+  // Keep the no-trigger baseline available for validation; other collision
+  // configurations retain their previous behavior until their menu is defined.
+  const bool requireTrigger = applyTrigger && collision_name == "PbPb23";
+  const std::string triggerPath = !requireTrigger ? "" :
+      isMuon ? "HLT_HIL2SingleMu7_v3" : "HLT_HIEle20Gsf_v10";
+  if (requireTrigger)
     std::cout << "Requiring " << (isData ? "data" : "MC") << " trigger: " << triggerPath << std::endl;
-  }
+  else if (applyTrigger)
+    std::cout << "No nominal trigger configured for " << collision_type << std::endl;
 
   // Event environment corrections are optional and only defined for PbPb MC.
   std::unique_ptr<EventWeights> eventWeights;
@@ -1273,7 +1267,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   if (requireTrigger) {
     if (nTriggerPassed == 0)
-      throw std::runtime_error("No events passed the required MC trigger");
+      throw std::runtime_error("No events passed the required trigger");
     std::cout << (isData ? "Data" : "MC") << " trigger passed: "
               << nTriggerPassed << " / " << normalization.nEvents
               << "; sum of passing weights: " << sumTriggerPassedGenWeights << std::endl;
