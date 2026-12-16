@@ -118,11 +118,15 @@ double normalize(TH1D& h) {
 // Derive either shape correction with the same ROOT error treatment and
 // empty-bin policy. The input histograms are normalized in place.
 std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
-                                       const char* name, const char* variable) {
+                                       const char* name, const char* variable,
+                                        bool allowZeroNetMC = false) {
   checkBinning(data, mc);
   for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
+    // Opt-in diagnostic fallback for cancelled signed MC yields with zero data.
+    // Never hide a lack of MC support for nonzero data.
     if (mc.GetBinContent(i) == 0.0 &&
-        (data.GetBinContent(i) != 0.0 || mc.GetBinError(i) != 0.0))
+        (data.GetBinContent(i) != 0.0 ||
+         (mc.GetBinError(i) != 0.0 && !allowZeroNetMC)))
       throw std::runtime_error(std::string("No positive MC support in ") + variable +
                                " bin " + std::to_string(i) +
                                " (data=" + std::to_string(data.GetBinContent(i)) +
@@ -138,7 +142,7 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
     throw std::runtime_error(std::string("Cannot divide ") + variable + " histograms");
   weights->GetYaxis()->SetTitle("Data/MC (unit-normalized)");
 
-  int emptyBins = 0, zeroWeights = 0;
+  int emptyBins = 0, zeroWeights = 0, zeroNetMCBins = 0;
   double correctedFraction = 0.0;
   for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
     const double d = data.GetBinContent(i);
@@ -149,6 +153,15 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
         std::cerr << "WARNING: zero data yield in populated MC " << variable
                   << " bin " << i << std::endl;
       }
+    } else if (mc.GetBinError(i) != 0.0) {
+      // Only reachable with the explicit fallback enabled and zero data.
+      // Match ROOT Divide's zero-denominator convention for this bin.
+      ++zeroNetMCBins;
+      weights->SetBinContent(i, 0.0);
+      weights->SetBinError(i, 0.0);
+      std::cerr << "WARNING: zero-net-yield MC " << variable << " bin " << i
+                << " assigned zero weight (preliminary fallback; MC error="
+                << mc.GetBinError(i) * mcIntegral << ")" << std::endl;
     } else {
       ++emptyBins;  // Neither sample has entries; unity is only a placeholder.
       weights->SetBinContent(i, 1.0);
@@ -168,7 +181,8 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
             << "MC sum of selected weights: " << mcIntegral << "\n"
             << "Corrected MC sum: " << mcIntegral * correctedFraction << "\n"
             << "Empty bins (unity placeholder): " << emptyBins << "\n"
-            << "Zero-data bins (zero weight; review statistics): " << zeroWeights << std::endl;
+            << "Zero-data bins (zero weight; review statistics): " << zeroWeights << "\n"
+            << "Zero-net MC bins (zero weight; opt-in fallback): " << zeroNetMCBins << std::endl;
   return weights;
 }
 
@@ -282,6 +296,9 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // in the normalization and the weight lookup.
 // centralityRebin = 0 disables the optional first, centrality-only correction.
 // A positive factor groups centrality bins (5% intervals for factor 10).
+// allowZeroNetMCRho enables the temporary zero-weight fallback for rho
+// bins with zero data, zero signed MC yield and nonzero MC uncertainty.
+// All other support, negative-yield and closure checks remain strict.
 // Default to the full Z candidate selection, before any jet requirements.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
@@ -289,7 +306,8 @@ void derive_weights_Zll(const char* dataFileName,
                         int rhoRebin = 1,
                         const char* zStage = "PtSelection",
                         int vzRebin = 1,
-                        int centralityRebin = 0) {
+                        int centralityRebin = 0,
+                        bool allowZeroNetMCRho = false) {
   using namespace zllweights;
 
   const std::string stage = zStage;
@@ -375,7 +393,7 @@ void derive_weights_Zll(const char* dataFileName,
     data->Rebin(rhoRebin);
     mc->Rebin(rhoRebin);
   }
-  auto weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho");
+  auto weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho);
   auto correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
       cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
 
@@ -475,7 +493,10 @@ void derive_weights_Zll(const char* dataFileName,
   const auto* dataTrigger = dataFile.Get<TNamed>("Metadata/dataTriggerPath");
   TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
-  TNamed("emptyBinPolicy", "unity only for empty data and MC; zero data with MC support gives zero").Write();
+  TNamed("emptyBinPolicy", allowZeroNetMCRho ?
+      "unity for empty data and MC; zero data with MC support or zero-net rho MC gives zero" :
+      "unity only for empty data and MC; zero data with MC support gives zero").Write();
+  TParameter<int>("allowZeroNetMCRho", allowZeroNetMCRho).Write();
   TParameter<int>("rhoRebin", rhoRebin).Write();
   TParameter<int>("vzRebin", vzRebin).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
