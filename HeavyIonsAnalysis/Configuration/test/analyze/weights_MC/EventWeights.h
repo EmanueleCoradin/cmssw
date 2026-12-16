@@ -45,6 +45,9 @@ public:
     sourceHistogram_ = metadata("sourceHistogram");
     sourceDataFile_ = metadata("dataFile");
     sourceMCFile_ = metadata("mcFile");
+    // Legacy weight files predate the optional MC trigger selection.
+    if (auto* trigger = file.Get<TNamed>("Metadata/mcTriggerPath"))
+      sourceMCTriggerPath_ = trigger->GetTitle();
     rho_ = load(file, "h_weight_rho");
     vz_ = load(file, "h_weight_vz");
   }
@@ -59,6 +62,7 @@ public:
   const std::string& sourceHistogram() const { return sourceHistogram_; }
   const std::string& sourceDataFile() const { return sourceDataFile_; }
   const std::string& sourceMCFile() const { return sourceMCFile_; }
+  const std::string& sourceMCTriggerPath() const { return sourceMCTriggerPath_; }
 
 private:
   static std::unique_ptr<TH1D> load(TFile& file, const char* name) {
@@ -88,6 +92,7 @@ private:
   std::string sourceHistogram_;
   std::string sourceDataFile_;
   std::string sourceMCFile_;
+  std::string sourceMCTriggerPath_;
 };
 
 }  // namespace zll
