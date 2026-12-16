@@ -400,11 +400,43 @@ struct JetCollection {
   std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
   std::unique_ptr<TTreeReaderArray<Float_t>> eta;
   std::unique_ptr<TTreeReaderArray<Float_t>> phi;
+  // Optional MC-only leading recoil diagnostic.
+  std::unique_ptr<TTreeReaderValue<Int_t>> ngen;
+  std::unique_ptr<TTreeReaderArray<Float_t>> genpt, geneta, genphi;
+};
+
+// Conditional on the reconstructed Z selection, not a truth-Z efficiency.
+struct JetMatchingHistograms {
+  TH3D h3_gen_pt_total_vs_cen_vs_rho;
+  TH3D h3_gen_pt_matched_vs_cen_vs_rho;
+
+  void book() {
+    h3_gen_pt_total_vs_cen_vs_rho.SetName("h3_gen_pt_total_vs_cen_vs_rho");
+    h3_gen_pt_matched_vs_cen_vs_rho.SetName("h3_gen_pt_matched_vs_cen_vs_rho");
+    for (auto* h : {&h3_gen_pt_total_vs_cen_vs_rho, &h3_gen_pt_matched_vs_cen_vs_rho}) {
+      h->SetDirectory(nullptr);
+      h->SetTitle(";Leading gen recoil p_{T} [GeV];Centrality [%];<#rho> [GeV]");
+      h->SetBins(30, 0, 300, 20, 0, 100, 50, 0, 400);
+      h->Sumw2();
+    }
+  }
+
+  void fill(double pt, double centrality, double rho, bool matched, double weight) {
+    h3_gen_pt_total_vs_cen_vs_rho.Fill(pt, centrality, rho, weight);
+    if (matched)
+      h3_gen_pt_matched_vs_cen_vs_rho.Fill(pt, centrality, rho, weight);
+  }
+
+  void write() {
+    h3_gen_pt_total_vs_cen_vs_rho.Write();
+    h3_gen_pt_matched_vs_cen_vs_rho.Write();
+  }
 };
 
 struct JetCollectionHistograms {
   std::map<std::string, JetHistograms> histograms;
   ZHistograms zAfterRecoil;
+  std::unique_ptr<JetMatchingHistograms> matching;
 };
 
 struct CentralityHistograms {
@@ -434,7 +466,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 bool corrected_electrons = false,
                                 const char* eventWeightFile = "",
                                 bool applyTrigger = true,
-                                bool centralityOnly = false) {
+                                bool centralityOnly = false,
+                                 bool studyJetMatching = false) {
   using namespace zll;
   using Clock = std::chrono::steady_clock;
   const auto analysisStart = Clock::now();
@@ -495,6 +528,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   constexpr auto jetPtMin = 30.0;
   constexpr auto jetEtaMax = 2.1;
   constexpr auto leptonJetDeltaRMin = 0.2;
+  constexpr auto genMatchPtMin = 10.0;
+  constexpr auto genMatchEtaMax = 3.0;
+  constexpr auto genMatchDeltaRMax = 0.1;
   const auto recoilDeltaPhiMin = 7.0 * TMath::Pi() / 8.0;
 
   // Cumulative jet selection stages and ranked jet categories
@@ -547,6 +583,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
   const auto needsHiTree = isPbPb || !isData;
+  if (studyJetMatching && (isData || !isPbPb))
+    throw std::runtime_error("Jet matching diagnostic is supported only for PbPb MC");
   // Nominal PbPb 2023 single-lepton triggers, common to data and MC.
   // Keep the no-trigger baseline available for validation; other collision
   // configurations retain their previous behavior until their menu is defined.
@@ -726,6 +764,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
               "Missing branch " + std::string(branch) +
               " for " + treePath + " in " + path);
       }
+      if (studyJetMatching) {
+        for (const char* branch : {"ngen", "genpt", "geneta", "genphi"})
+          if (!tree->GetBranch(branch))
+            throw std::runtime_error("Missing generator jet branch " + std::string(branch) +
+                                     " for " + treePath + " in " + path);
+      }
     }
 
     if (!firstFile && available != inclusiveJetPaths)
@@ -751,6 +795,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     inclusiveJetTrees[r] = std::make_unique<TChain>(Form("jetTreeR0%d", r));
     std::cout << "Inclusive R = " << r / 10. << " jets: " << treePath << std::endl;
   }
+  if (studyJetMatching && inclusiveJetTrees.empty())
+    throw std::runtime_error("No jet collections for the jet matching diagnostic");
   if (inclusiveJetTrees.empty())
     std::cout << "No jet trees available: running lepton-only inclusive analysis" << std::endl;
 
@@ -940,6 +986,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
     jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
     jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
+    if (studyJetMatching) {
+      jet.ngen = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "ngen").c_str());
+      jet.genpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "genpt").c_str());
+      jet.geneta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "geneta").c_str());
+      jet.genphi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "genphi").c_str());
+    }
 
   }
 
@@ -1016,6 +1068,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         jetHist.histograms[stage].book(r);
 
       jetHist.zAfterRecoil.book(pair_label, isPbPb);
+      // The inclusive TH3 already contains centrality: avoid duplicate booking/filling.
+      if (studyJetMatching && cenStage == "Cen0_100") {
+        jetHist.matching = std::make_unique<JetMatchingHistograms>();
+        jetHist.matching->book();
+      }
     }
   }
 
@@ -1416,6 +1473,57 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         leadingRecoil.h_njet.Fill(iLeadingRecoil != -1, eventWeight);
         subLeadingRecoil.h_njet.Fill(iSubleadingRecoil != -1, eventWeight);
 
+        // MC-only diagnostic after the reconstructed Z selection. Define
+        // generator recoil relative to the selected reconstructed Z and
+        // leptons. Unlike the reference unfolding, no truth-Z cuts yet.
+        if (jetHist.matching) {
+          const int ngen = **jet.ngen;
+          if (ngen < 0 || jet.genpt->GetSize() != static_cast<size_t>(ngen) ||
+              jet.geneta->GetSize() != static_cast<size_t>(ngen) ||
+              jet.genphi->GetSize() != static_cast<size_t>(ngen))
+            throw std::runtime_error("Inconsistent generator jet multiplicity for R0" + std::to_string(r));
+          if (!std::isfinite(avgRho))
+            throw std::runtime_error("Non-finite rho in jet matching diagnostic");
+
+          int iLeadingGenRecoil = -1;
+          int iNearestGen = -1;
+          double minDR = genMatchDeltaRMax;
+          TLorentzVector recoLeadingP4;
+          if (iLeadingRecoil != -1)
+            recoLeadingP4.SetPtEtaPhiM((*jet.pt)[iLeadingRecoil], (*jet.eta)[iLeadingRecoil],
+                                      (*jet.phi)[iLeadingRecoil], 0.0);
+
+          for (int i = 0; i < ngen; ++i) {
+            const double pt = (*jet.genpt)[i], eta = (*jet.geneta)[i], phi = (*jet.genphi)[i];
+            if (!std::isfinite(pt) || !std::isfinite(eta) || !std::isfinite(phi))
+              throw std::runtime_error("Non-finite generator jet kinematics");
+            TLorentzVector genP4;
+            genP4.SetPtEtaPhiM(pt, eta, phi, 0.0);
+
+            // Match to the closest eligible gen jet, not merely to any gen
+            // recoil in the cone. Keep the reference's loose match cuts.
+            if (iLeadingRecoil != -1 && pt >= genMatchPtMin && std::abs(eta) <= genMatchEtaMax) {
+              const auto dr = recoLeadingP4.DeltaR(genP4);
+              if (dr < minDR) {
+                minDR = dr;
+                iNearestGen = i;
+              }
+            }
+
+            if (pt < jetPtMin || std::abs(eta) > jetEtaMax ||
+                std::min(lMinus.DeltaR(genP4), lPlus.DeltaR(genP4)) < leptonJetDeltaRMin ||
+                std::abs(Z.DeltaPhi(genP4)) <= recoilDeltaPhiMin)
+              continue;
+            if (iLeadingGenRecoil == -1 || pt > (*jet.genpt)[iLeadingGenRecoil])
+              iLeadingGenRecoil = i;
+          }
+
+          // A missing/wrong reconstructed leading recoil counts only in the denominator.
+          if (iLeadingGenRecoil != -1)
+            jetHist.matching->fill((*jet.genpt)[iLeadingGenRecoil], centrality, avgRho,
+                                   iNearestGen == iLeadingGenRecoil, eventWeight);
+        }
+
         // Final Z + leading recoil jet selection.
         if (iLeadingRecoil != -1)
           jetHist.zAfterRecoil.fill(Z, avgRho, centrality, vz, eventWeight);
@@ -1492,13 +1600,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
   TString outputName = Form(
-      "inclusive_%s_%s_%s_%s%s%s.root",
+      "inclusive_%s_%s_%s_%s%s%s%s.root",
       collision_type,
       sample_name,
       lepton.c_str(),
       correction_label.c_str(),
       requireTrigger ? "_HLT" : "",
-      eventWeights ? eventWeights->suffix().c_str() : "");
+      eventWeights ? eventWeights->suffix().c_str() : "",
+      studyJetMatching ? "_jetMatching" : "");
 
   const auto outputStart = Clock::now();
   TFile output(outputName, "RECREATE");
@@ -1525,6 +1634,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
   TNamed("leptonTree", leptonTree).Write();
   TNamed("inputFileList", input_file_list.c_str()).Write();
+  TParameter<int>("studyJetMatching", studyJetMatching).Write();
   TParameter<Long64_t>("nEmptyFiles", nEmptyFiles).Write();
   // Keep the explicit trigger selection separate from shared offline cuts.
   TNamed("mcTriggerPath", isData ? "" : triggerPath.c_str()).Write();
@@ -1736,6 +1846,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           radiusDir->mkdir(stage.c_str())->cd();
           writeStageSelections(jetSelections.at(stage), r);
           jetHist.histograms.at(stage).write();
+        }
+        if (jetHist.matching) {
+          radiusDir->mkdir("Matching")->cd();
+          auto selections = zPtSelections;
+          selections.push_back(Form("Leading gen jet: p_{T} #geq %g GeV, |#eta| #leq %g", jetPtMin, jetEtaMax));
+          selections.push_back(Form("Gen recoil relative to reconstructed Z/leptons: min #Delta R_{lj} #geq %g, |#Delta#phi_{Zj}| > %g#pi", leptonJetDeltaRMin, recoilDeltaPhiMin / TMath::Pi()));
+          selections.push_back("Denominator includes missing reconstructed recoil; no truth-Z selection");
+          selections.push_back(Form("Numerator: selected leading reco recoil closest eligible gen jet (p_{T} #geq %g GeV, |#eta| #leq %g, #Delta R < %g) is leading gen recoil", genMatchPtMin, genMatchEtaMax, genMatchDeltaRMax));
+          selections.push_back("Reco jet momentum: stored PAT pT; no analysis-level JEC/JER");
+          writeStageSelections(selections, r);
+          jetHist.matching->write();
         }
       }
     }
