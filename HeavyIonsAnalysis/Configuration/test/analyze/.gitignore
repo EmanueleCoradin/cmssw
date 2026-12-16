@@ -9,3 +9,4 @@ __pycache__/
 *.root
 *.log
 .nfs*
+*_pdf/

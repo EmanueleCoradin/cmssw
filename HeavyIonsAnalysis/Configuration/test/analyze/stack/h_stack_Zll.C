@@ -272,7 +272,8 @@ void drawStack(TH1* h_data,
                TDirectory* outputDir,
                const std::string& label,
                const SelectionList& selections,
-               const char* mcLabel) {
+               const char* mcLabel,
+                const std::filesystem::path& pdfPath) {
   // 5.1. Style the input histograms and construct the MC stack.
   h_data->SetMarkerStyle(20);
   h_data->SetMarkerSize(1.0);
@@ -431,7 +432,7 @@ void drawStack(TH1* h_data,
     ratioPoints.Draw("P SAME");
   lower.RedrawAxis();
 
-  // 5.8. Serialize the complete canvas in the matching output directory.
+  // 5.8. Serialize and export the complete canvas in matching directories.
   canvas.cd();
   upper.Modified();
   lower.Modified();
@@ -440,6 +441,12 @@ void drawStack(TH1* h_data,
   TDirectory::TContext context(outputDir);
   if (canvas.Write() <= 0)
     throw std::runtime_error("Cannot write canvas: " + std::string(canvas.GetName()));
+
+  std::filesystem::create_directories(pdfPath.parent_path());
+  canvas.Print(pdfPath.string().c_str(), "pdf");
+  if (!std::filesystem::is_regular_file(pdfPath) ||
+      std::filesystem::file_size(pdfPath) == 0)
+    throw std::runtime_error("Cannot export canvas: " + pdfPath.string());
 }
 
 }  // namespace zllstack
@@ -512,6 +519,13 @@ void h_stack_Zll(const char* dataFileName,
   if (outputFile.IsZombie())
     throw std::runtime_error("Cannot create output file");
 
+  // Keep the PDF tree next to the ROOT output, with a separate name for
+  // each comparison. Mirror the full ROOT histogram paths below it.
+  const std::filesystem::path rootPath(outputFileName);
+  const auto pdfDirectory = rootPath.parent_path() / (rootPath.stem().string() + "_pdf");
+  std::filesystem::create_directories(pdfDirectory);
+  std::cout << "PDF output directory: " << pdfDirectory.string() << std::endl;
+
   const auto label = collisionLabel(dataFile, lumi_pb);
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
   const char* mcLabel = mcWeight == "generator weight * rho * vz" ? "DY (#rho, v_{z})" : "DY";
@@ -571,14 +585,17 @@ void h_stack_Zll(const char* dataFileName,
     if (std::string(h_data->GetName()) == "h_mass_os")
       printMassYields(*h_data, *h_mc, histPath);
 
-    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath), label, selections, mcLabel);
+    const auto pdfPath = pdfDirectory / (histPath + ".pdf");
+    drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath),
+              label, selections, mcLabel, pdfPath);
     ++nPlots;
   }
 
   // 6.5. Close the output file and report the plotting summary.
   outputFile.Close();
   std::cout << "Produced " << nPlots << " / " << histPaths.size()
-            << " canvases in " << outputFileName << std::endl;
+            << " canvases in " << outputFileName << "\n"
+            << "Exported " << nPlots << " PDFs in " << pdfDirectory.string() << std::endl;
 }
 
 // ============================================================
