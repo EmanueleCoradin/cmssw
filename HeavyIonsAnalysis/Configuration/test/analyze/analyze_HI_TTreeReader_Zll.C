@@ -591,6 +591,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Accept a consistent subset of radii, including older lepton-only forests.
   auto firstFile = true;
   std::vector<std::string> validatedFiles;
+  Long64_t nEmptyFiles = 0;
   Long64_t nFilesWithoutDataTrigger = 0;
   Long64_t nEntriesWithoutDataTrigger = 0;
   for (const auto& path : matched_files) {
@@ -602,6 +603,23 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     auto* leptons = file->Get<TTree>(leptonTree + 1);
     if (!leptons)
       throw std::runtime_error("Missing lepton tree in " + path);
+
+    // Empty forests can legitimately lack branches booked on the first event.
+    // Exclude them before schema discovery and before populating friend chains.
+    if (leptons->GetEntries() == 0) {
+      // Do not mistake a nonempty but misaligned event tree for an empty forest.
+      for (const char* treePath : {"hiEvtAnalyzer/HiTree", "hltanalysis/HltTree",
+                                  "skimanalysis/HltTree", "hiFJRhoAnalyzerFinerBins/t"}) {
+        auto* tree = file->Get<TTree>(treePath);
+        if (tree && tree->GetEntries() != 0)
+          throw std::runtime_error("Nonempty " + std::string(treePath) +
+                                   " in empty lepton forest: " + path);
+      }
+      ++nEmptyFiles;
+      std::cout << "Skipping empty forest: " << path << std::endl;
+      continue;
+    }
+
     if (isPbPb) {
       auto* rhoTree = file->Get<TTree>("hiFJRhoAnalyzerFinerBins/t");
 
@@ -679,8 +697,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     validatedFiles.push_back(path);
   }
 
+  if (nEmptyFiles)
+    std::cout << "Excluded empty forests: " << nEmptyFiles << std::endl;
   if (validatedFiles.empty())
-    throw std::runtime_error("No input files with the requested trigger schema");
+    throw std::runtime_error("No nonempty input files with the requested schema");
   if (nFilesWithoutDataTrigger)
     std::cout << "Excluded older-menu data files: " << nFilesWithoutDataTrigger
               << "; entries: " << nEntriesWithoutDataTrigger << std::endl;
@@ -1307,6 +1327,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
   TNamed("leptonTree", leptonTree).Write();
   TNamed("inputFileList", input_file_list.c_str()).Write();
+  TParameter<Long64_t>("nEmptyFiles", nEmptyFiles).Write();
   // Keep the explicit trigger selection separate from shared offline cuts.
   TNamed("mcTriggerPath", isData ? "" : triggerPath.c_str()).Write();
   TNamed("dataTriggerPath", isData ? triggerPath.c_str() : "").Write();
