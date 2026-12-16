@@ -102,7 +102,9 @@ double normalize(TH1D& h) {
     if (!std::isfinite(n) || !std::isfinite(error) || n < 0.0)
       throw std::runtime_error(std::string(h.GetName()) +
                                ": invalid or negative yield in bin " + std::to_string(i) +
-                               "; inspect the bin or use coarser rho binning");
+                               " (yield=" + std::to_string(n) +
+                               ", error=" + std::to_string(error) +
+                               "); inspect the bin or use coarser binning for this variable");
   }
   const double total = h.Integral(0, h.GetNbinsX() + 1);
   if (!std::isfinite(total) || total <= 0.0)
@@ -123,7 +125,10 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
         (data.GetBinContent(i) != 0.0 || mc.GetBinError(i) != 0.0))
       throw std::runtime_error(std::string("No positive MC support in ") + variable +
                                " bin " + std::to_string(i) +
-                               "; inspect the bin or use coarser binning");
+                               " (data=" + std::to_string(data.GetBinContent(i)) +
+                               ", MC=" + std::to_string(mc.GetBinContent(i)) +
+                               ", MC error=" + std::to_string(mc.GetBinError(i)) +
+                               "); inspect the bin or use coarser binning for this variable");
   }
 
   const double dataIntegral = normalize(data);
@@ -268,15 +273,16 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 
 // 4. Derive and store sequential rho and vertex corrections.
 //
-// rhoRebin must divide the original number of bins; the default preserves
-// the reference 50-bin rho axis. Flow bins remain separate and are included
+// rhoRebin and vzRebin must divide their original axis bin counts; the
+// defaults preserve both axes. Flow bins remain separate and are included
 // in the normalization and the weight lookup.
 // Default to the full Z candidate selection, before any jet requirements.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho_vz.root",
                         int rhoRebin = 1,
-                        const char* zStage = "PtSelection") {
+                        const char* zStage = "PtSelection",
+                        int vzRebin = 1) {
   using namespace zllweights;
 
   const std::string stage = zStage;
@@ -327,19 +333,28 @@ void derive_weights_Zll(const char* dataFileName,
   checkAxis(*dataJoint.GetXaxis(), *dataSource.GetXaxis());
   checkAxis(*mcJoint.GetXaxis(), *mcSource.GetXaxis());
   checkAxis(*dataJoint.GetYaxis(), *mcJoint.GetYaxis());
+  if (vzRebin <= 0 || dataJoint.GetNbinsY() % vzRebin != 0)
+    throw std::runtime_error("vzRebin must be a positive divisor of the vertex bin count");
   checkAxis(*dataJoint.GetZaxis(), *mcJoint.GetZaxis());
   if (dataJoint.GetSumw2N() == 0)
     throw std::runtime_error("Missing data joint histogram Sumw2");
   auto correctedJoint = reweightJoint(mcJoint, *weights, false, "h3_mc_rho_corrected");
 
-  // Derive vz from the rho-corrected MC, using the same Z population and
-  // the original vertex axis (no rebinning).
+  // Derive vz from the rho-corrected MC using the same Z population.
+  // Rebin only the projected vertex distributions if requested; the
+  // joint distributions retain their original resolution for diagnostics.
   std::unique_ptr<TH1D> vzData(dataJoint.ProjectionY("h_vz_data",
       0, dataJoint.GetNbinsX() + 1, 0, dataJoint.GetNbinsZ() + 1, "e"));
   vzData->SetDirectory(nullptr);
   std::unique_ptr<TH1D> vzMC(correctedJoint->ProjectionY("h_vz_mc_rho_corrected",
       0, correctedJoint->GetNbinsX() + 1, 0, correctedJoint->GetNbinsZ() + 1, "e"));
   vzMC->SetDirectory(nullptr);
+  if (vzRebin > 1) {
+    vzData->Rebin(vzRebin);
+    vzMC->Rebin(vzRebin);
+  }
+  std::cout << "Vertex derivation bins: " << vzData->GetNbinsX()
+            << " (rebin factor " << vzRebin << ")" << std::endl;
   auto vzWeights = deriveShapeWeights(*vzData, *vzMC, "h_weight_vz", "vz");
   auto finalJoint = reweightJoint(*correctedJoint, *vzWeights, true,
                                   "h3_mc_rho_vz_corrected");
@@ -403,6 +418,7 @@ void derive_weights_Zll(const char* dataFileName,
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
   TNamed("emptyBinPolicy", "unity only for empty data and MC; zero data with MC support gives zero").Write();
   TParameter<int>("rhoRebin", rhoRebin).Write();
+  TParameter<int>("vzRebin", vzRebin).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
   TParameter<double>("mcIntegral", mcIntegral).Write();
   TParameter<double>("correctedMCIntegral", rhoCorrectedIntegral).Write();
