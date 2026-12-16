@@ -395,6 +395,9 @@ struct JetHistograms {
 
 // One set of branch readers per radius
 struct JetCollection {
+  // Declare first so the reader outlives all its branch proxies.
+  // In matching mode avoid ambiguous leaf counters across friend trees.
+  std::unique_ptr<TTreeReader> reader;
   std::unique_ptr<TTreeReaderValue<Int_t>> nref;
   std::unique_ptr<TTreeReaderArray<Float_t>> rawpt; // Before PAT-level JEC
   std::unique_ptr<TTreeReaderArray<Float_t>> pt;    // After PAT-level JEC
@@ -834,8 +837,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (requireTrigger)
     data.AddFriend(&hltanalysis, "hltanalysis");
 
-  for (auto& [r, tree] : inclusiveJetTrees)
-    data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
+  // Matching mode positions each radius reader explicitly by global entry.
+  // Do not attach the same chains as friends in that mode.
+  if (!studyJetMatching)
+    for (auto& [r, tree] : inclusiveJetTrees)
+      data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
 
   // Calculate Total Events BEFORE initializing the Reader
   Long64_t total_events = data.GetEntries();
@@ -978,19 +984,24 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   for (const auto& [r, tree] : inclusiveJetTrees) {
     auto& jet = jets[r];
-    const std::string prefix = "jetTreeR0" + std::to_string(r) + ".";
+    // Keep the existing friend-reader path for ordinary analysis. In the
+    // matching study read both reco and gen arrays from their own radius
+    // chain, where the leaf counters nref and ngen are unambiguous.
+    if (studyJetMatching)
+      jet.reader = std::make_unique<TTreeReader>(tree.get());
+    auto& reader = jet.reader ? *jet.reader : fReader;
+    const std::string prefix = jet.reader ? "" : "jetTreeR0" + std::to_string(r) + ".";
 
-    // Initialize the readers
-    jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "nref").c_str());
-    jet.rawpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "rawpt").c_str());
-    jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtpt").c_str());
-    jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jteta").c_str());
-    jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "jtphi").c_str());
+    jet.nref = std::make_unique<TTreeReaderValue<Int_t>>(reader, (prefix + "nref").c_str());
+    jet.rawpt = std::make_unique<TTreeReaderArray<Float_t>>(reader, (prefix + "rawpt").c_str());
+    jet.pt = std::make_unique<TTreeReaderArray<Float_t>>(reader, (prefix + "jtpt").c_str());
+    jet.eta = std::make_unique<TTreeReaderArray<Float_t>>(reader, (prefix + "jteta").c_str());
+    jet.phi = std::make_unique<TTreeReaderArray<Float_t>>(reader, (prefix + "jtphi").c_str());
     if (studyJetMatching) {
-      jet.ngen = std::make_unique<TTreeReaderValue<Int_t>>(fReader, (prefix + "ngen").c_str());
-      jet.genpt = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "genpt").c_str());
-      jet.geneta = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "geneta").c_str());
-      jet.genphi = std::make_unique<TTreeReaderArray<Float_t>>(fReader, (prefix + "genphi").c_str());
+      jet.ngen = std::make_unique<TTreeReaderValue<Int_t>>(reader, "ngen");
+      jet.genpt = std::make_unique<TTreeReaderArray<Float_t>>(reader, "genpt");
+      jet.geneta = std::make_unique<TTreeReaderArray<Float_t>>(reader, "geneta");
+      jet.genphi = std::make_unique<TTreeReaderArray<Float_t>>(reader, "genphi");
     }
 
   }
@@ -1399,9 +1410,29 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       };
 
       for (auto& [r, jet] : jets) {
+        if (jet.reader) {
+          const auto entry = fReader.GetCurrentEntry();
+          // Centrality categories overlap. Reuse this entry for the next
+          // category rather than advance the radius reader a second time.
+          if (jet.reader->GetCurrentEntry() != entry &&
+              jet.reader->SetEntry(entry) != TTreeReader::kEntryValid)
+            throw std::runtime_error("Cannot read jet entry " + std::to_string(entry) +
+                                     " for R0" + std::to_string(r));
+        }
         const auto nref = **jet.nref;
         if (nref < 0)
           throw std::runtime_error("Negative jet multiplicity for R0" + std::to_string(r));
+        if (jet.reader && (jet.rawpt->GetSize() != static_cast<size_t>(nref) ||
+            jet.pt->GetSize() != static_cast<size_t>(nref) ||
+            jet.eta->GetSize() != static_cast<size_t>(nref) ||
+            jet.phi->GetSize() != static_cast<size_t>(nref)))
+          throw std::runtime_error("Inconsistent reco jet multiplicity for R0" + std::to_string(r) +
+              " entry=" + std::to_string(fReader.GetCurrentEntry()) +
+              " nref=" + std::to_string(nref) +
+              " rawpt=" + std::to_string(jet.rawpt->GetSize()) +
+              " jtpt=" + std::to_string(jet.pt->GetSize()) +
+              " jteta=" + std::to_string(jet.eta->GetSize()) +
+              " jtphi=" + std::to_string(jet.phi->GetSize()));
 
         auto& jetHist = hist.jetHistograms.at(r);
         auto& inclusive = jetHist.histograms.at("Inclusive");
@@ -1481,7 +1512,12 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           if (ngen < 0 || jet.genpt->GetSize() != static_cast<size_t>(ngen) ||
               jet.geneta->GetSize() != static_cast<size_t>(ngen) ||
               jet.genphi->GetSize() != static_cast<size_t>(ngen))
-            throw std::runtime_error("Inconsistent generator jet multiplicity for R0" + std::to_string(r));
+            throw std::runtime_error("Inconsistent generator jet multiplicity for R0" + std::to_string(r) +
+                " entry=" + std::to_string(fReader.GetCurrentEntry()) +
+                " ngen=" + std::to_string(ngen) +
+                " genpt=" + std::to_string(jet.genpt->GetSize()) +
+                " geneta=" + std::to_string(jet.geneta->GetSize()) +
+                " genphi=" + std::to_string(jet.genphi->GetSize()));
           if (!std::isfinite(avgRho))
             throw std::runtime_error("Non-finite rho in jet matching diagnostic");
 
