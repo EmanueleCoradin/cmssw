@@ -19,7 +19,8 @@ namespace zll {
 class EventWeights {
 public:
   EventWeights(const char* fileName, const char* collisionType,
-               const std::string& leptonChannel, bool correctedElectrons) {
+               const std::string& leptonChannel, bool correctedElectrons,
+               bool centralityOnly = false) {
     TDirectory::TContext context;
     TFile file(fileName, "READ");
     if (file.IsZombie() || file.TestBit(TFile::kRecovered))
@@ -39,8 +40,24 @@ public:
     auto* correction = file.Get<TParameter<int>>("Metadata/correctedElectrons");
     if (!correction || correction->GetVal() != static_cast<int>(correctedElectrons))
       throw std::runtime_error("Incompatible electron energy correction in weight file");
-    if (metadata("correctionOrder") != "rho then vz from rho-corrected MC")
-      throw std::runtime_error("Expected sequential rho and vertex weights");
+    const auto order = metadata("correctionOrder");
+    if (order == "centrality then rho then vz") {
+      centrality_ = load(file, "h_weight_centrality");
+    } else if (order != "rho then vz from rho-corrected MC") {
+      throw std::runtime_error("Expected sequential rho/vz or centrality/rho/vz weights");
+    }
+    if (centralityOnly && !centrality_)
+      throw std::runtime_error("Centrality-only correction requires a centrality weight histogram");
+    if (centralityOnly) {
+      description_ = "generator weight * centrality";
+      suffix_ = "_centralityWeighted";
+    } else if (centrality_) {
+      description_ = "generator weight * centrality * rho * vz";
+      suffix_ = "_centralityRhoVzWeighted";
+    } else {
+      description_ = "generator weight * rho * vz";
+      suffix_ = "_rhoVzWeighted";
+    }
 
     sourceHistogram_ = metadata("sourceHistogram");
     sourceDataFile_ = metadata("dataFile");
@@ -48,17 +65,24 @@ public:
     // Legacy weight files predate the optional MC trigger selection.
     if (auto* trigger = file.Get<TNamed>("Metadata/mcTriggerPath"))
       sourceMCTriggerPath_ = trigger->GetTitle();
-    rho_ = load(file, "h_weight_rho");
-    vz_ = load(file, "h_weight_vz");
+    if (!centralityOnly) {
+      rho_ = load(file, "h_weight_rho");
+      vz_ = load(file, "h_weight_vz");
+    }
   }
 
-  double weight(double avgRho, double vz) const {
-    const double result = lookup(*rho_, avgRho) * lookup(*vz_, vz);
+  double weight(double avgRho, double vz, double centrality) const {
+    double result = centrality_ ? lookup(*centrality_, centrality) : 1.0;
+    if (rho_) result *= lookup(*rho_, avgRho);
+    if (vz_) result *= lookup(*vz_, vz);
     if (!std::isfinite(result))
       throw std::runtime_error("Non-finite combined event correction");
     return result;
   }
 
+  bool usesRho() const { return static_cast<bool>(rho_); }
+  const std::string& description() const { return description_; }
+  const std::string& suffix() const { return suffix_; }
   const std::string& sourceHistogram() const { return sourceHistogram_; }
   const std::string& sourceDataFile() const { return sourceDataFile_; }
   const std::string& sourceMCFile() const { return sourceMCFile_; }
@@ -87,8 +111,11 @@ private:
     return hist.GetBinContent(hist.GetXaxis()->FindFixBin(value));
   }
 
+  std::unique_ptr<TH1D> centrality_;
   std::unique_ptr<TH1D> rho_;
   std::unique_ptr<TH1D> vz_;
+  std::string description_;
+  std::string suffix_;
   std::string sourceHistogram_;
   std::string sourceDataFile_;
   std::string sourceMCFile_;

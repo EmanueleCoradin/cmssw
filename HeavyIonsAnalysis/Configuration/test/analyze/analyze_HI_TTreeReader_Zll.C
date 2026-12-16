@@ -433,7 +433,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false,
                                 const char* eventWeightFile = "",
-                                bool applyTrigger = true) {
+                                bool applyTrigger = true,
+                                bool centralityOnly = false) {
   using namespace zll;
   using Clock = std::chrono::steady_clock;
   const auto analysisStart = Clock::now();
@@ -559,14 +560,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   // Event environment corrections are optional and only defined for PbPb MC.
   std::unique_ptr<EventWeights> eventWeights;
+  if (centralityOnly && (!eventWeightFile || !*eventWeightFile))
+    throw std::runtime_error("Centrality-only correction requires a weight file");
   if (eventWeightFile && *eventWeightFile) {
     if (isData || !isPbPb)
       throw std::runtime_error("Event reweighting is supported only for PbPb MC");
     eventWeights = std::make_unique<EventWeights>(
-        eventWeightFile, collision_type, lepton, isElectron && corrected_electrons);
+        eventWeightFile, collision_type, lepton, isElectron && corrected_electrons, centralityOnly);
     if (eventWeights->sourceMCTriggerPath() != triggerPath)
       throw std::runtime_error("Event weights must be derived with the same MC trigger selection");
-    std::cout << "Using rho and vertex weights from " << eventWeightFile
+    std::cout << "Using " << eventWeights->description() << " from " << eventWeightFile
               << "\nDerived at " << eventWeights->sourceHistogram() << std::endl;
   }
 
@@ -1157,9 +1160,10 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // histogram or centrality interval. Keep the generator denominator above
     // all selections and corrections. With no weight file, retain lazy rho
     // evaluation after OS pairing, as in the original analysis.
-    const auto weightedAvgRho = eventWeights ? computeAvgRho(rho.get()) : 0.0;
+    const bool usesRhoWeights = eventWeights && eventWeights->usesRho();
+    const auto weightedAvgRho = usesRhoWeights ? computeAvgRho(rho.get()) : 0.0;
     const auto eventWeight = eventWeights
-        ? genWeight * eventWeights->weight(weightedAvgRho, **vertexZ)
+        ? genWeight * eventWeights->weight(weightedAvgRho, **vertexZ, hiBin / 2.0)
         : genWeight;
     if (!std::isfinite(eventWeight))
       throw std::runtime_error("Non-finite event weight");
@@ -1261,7 +1265,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       // Event environment after OS pairing. Reuse these values at every
       // subsequent Z selection stage within this centrality interval.
       // ------------------------------------------------------------
-      const auto avgRho = eventWeights ? weightedAvgRho : (rho ? computeAvgRho(rho.get()) : 0.0);
+      const auto avgRho = usesRhoWeights ? weightedAvgRho : (rho ? computeAvgRho(rho.get()) : 0.0);
       const auto centrality = hiBin / 2.0;
       const auto vz = vertexZ ? **vertexZ : 0.0;
 
@@ -1494,7 +1498,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       lepton.c_str(),
       correction_label.c_str(),
       requireTrigger ? "_HLT" : "",
-      eventWeights ? "_rhoVzWeighted" : "");
+      eventWeights ? eventWeights->suffix().c_str() : "");
 
   const auto outputStart = Clock::now();
   TFile output(outputName, "RECREATE");
@@ -1534,7 +1538,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     TParameter<double>("sumTriggerPassedGenWeights", sumTriggerPassedGenWeights).Write();
   }
   TNamed("eventWeight", isData ? "unit" :
-      eventWeights ? "generator weight * rho * vz" : "generator weight").Write();
+      eventWeights ? eventWeights->description().c_str() : "generator weight").Write();
   if (eventWeights) {
     TNamed("eventWeightFile", eventWeightFile).Write();
     TNamed("eventWeightSourceHistogram", eventWeights->sourceHistogram().c_str()).Write();

@@ -510,8 +510,7 @@ void derive_weights_Zll(const char* dataFileName,
     TParameter<double>("correctedMCIntegral", rhoCorrectedIntegral).Write();
     TParameter<double>("rhoVzCorrectedMCIntegral", finalIntegral).Write();
   }
-  // The event-level reader intentionally rejects the new order until its
-  // centrality lookup is implemented and validated.
+  // Identify the correction order for the event-level reader.
   TNamed("correctionOrder", cenWeights ? "centrality then rho then vz" :
       "rho then vz from rho-corrected MC").Write();
   require<TList>(dataFile, directory + "/Selections").Write("Selections", TObject::kSingleKey);

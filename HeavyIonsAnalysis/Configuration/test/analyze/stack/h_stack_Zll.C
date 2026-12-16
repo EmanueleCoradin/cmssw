@@ -528,7 +528,10 @@ void h_stack_Zll(const char* dataFileName,
 
   const auto label = collisionLabel(dataFile, lumi_pb);
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
-  const char* mcLabel = mcWeight == "generator weight * rho * vz" ? "DY (#rho, v_{z})" : "DY";
+  const char* mcLabel =
+      mcWeight == "generator weight * centrality" ? "DY (centrality)" :
+      mcWeight == "generator weight * centrality * rho * vz" ? "DY (centrality, #rho, v_{z})" :
+      mcWeight == "generator weight * rho * vz" ? "DY (#rho, v_{z})" : "DY";
   bool warnedMissingSelections = false;
   std::set<std::string> incompatibleSelections;
 
