@@ -388,6 +388,8 @@ void derive_weights_Zll(const char* dataFileName,
   TNamed("closureUncertainty", "ROOT Sumw2; fixed rho and vz lookups, no weight uncertainty propagation").Write();
   TNamed("dataFile", dataFileName).Write();
   TNamed("mcFile", mcFileName).Write();
+  const auto* trigger = mcFile.Get<TNamed>("Metadata/mcTriggerPath");
+  TNamed("mcTriggerPath", trigger ? trigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
   TNamed("emptyBinPolicy", "unity only for empty data and MC; zero data with MC support gives zero").Write();
   TParameter<int>("rhoRebin", rhoRebin).Write();
