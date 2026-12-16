@@ -429,7 +429,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 std::string lepton = "muon",
                                 std::string input_file_list = "samples_root_files.txt",
                                 bool corrected_electrons = false,
-                                const char* eventWeightFile = "") {
+                                const char* eventWeightFile = "",
+                                const char* mcTriggerPath = "") {
   using namespace zll;
   TH1::SetDefaultSumw2(true);
                    
@@ -517,6 +518,18 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   const auto isData = file_name.Contains("data");
   const auto isPbPb = collision_name.Contains("PbPb");
   const auto needsHiTree = isPbPb || !isData;
+  const std::string triggerPath = mcTriggerPath ? mcTriggerPath : "";
+  const bool requireMCTrigger = !triggerPath.empty();
+  if (requireMCTrigger) {
+    if (isData || collision_name != "PbPb23")
+      throw std::runtime_error("Optional MC trigger selection is currently defined only for PbPb23 MC");
+    const std::string prefix = isMuon ? "HLT_HIL2SingleMu7_v" : "HLT_HIEle20Gsf_v";
+    if (triggerPath.compare(0, prefix.size(), prefix) != 0 ||
+        triggerPath.size() == prefix.size() ||
+        triggerPath.find_first_not_of("0123456789", prefix.size()) != std::string::npos)
+      throw std::runtime_error("Specify the exact versioned single-lepton HLT decision branch");
+    std::cout << "Requiring MC trigger: " << triggerPath << std::endl;
+  }
 
   // Event environment corrections are optional and only defined for PbPb MC.
   std::unique_ptr<EventWeights> eventWeights;
@@ -525,6 +538,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       throw std::runtime_error("Event reweighting is supported only for PbPb MC");
     eventWeights = std::make_unique<EventWeights>(
         eventWeightFile, collision_type, lepton, isElectron && corrected_electrons);
+    if (eventWeights->sourceMCTriggerPath() != triggerPath)
+      throw std::runtime_error("Event weights must be derived with the same MC trigger selection");
     std::cout << "Using rho and vertex weights from " << eventWeightFile
               << "\nDerived at " << eventWeights->sourceHistogram() << std::endl;
   }
@@ -543,6 +558,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TChain hiFJRhoAnalyzerFinerBins("hiFJRhoAnalyzerFinerBins");
   TChain HiTree("hiEvtAnalyzer/HiTree");
   TChain skimanalysis("skimanalysis/HltTree");
+  TChain hltanalysis("hltanalysis/HltTree");
   TChain data("data");
   std::vector<std::string> matched_files;
 
@@ -610,6 +626,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         throw std::runtime_error("Missing primary vertex z in " + path);
     }
 
+    if (requireMCTrigger) {
+      auto* hltTree = file->Get<TTree>("hltanalysis/HltTree");
+      if (!hltTree || hltTree->GetEntries() != leptons->GetEntries())
+        throw std::runtime_error("Missing or misaligned HLT tree in " + path);
+      if (!hltTree->GetBranch(triggerPath.c_str()))
+        throw std::runtime_error("Missing MC trigger " + triggerPath + " in " + path);
+    }
+
     std::map<int, std::string> available;
     for (auto r : jetRadii) {
       std::string treePath = Form(isPbPb ? "akCs%dPFJetAnalyzer/t" : "ak%dPFJetAnalyzer/t", r);
@@ -662,6 +686,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     if (needsHiTree)
       HiTree.Add(TString(path) + "/hiEvtAnalyzer/HiTree");
 
+    if (requireMCTrigger)
+      hltanalysis.Add(TString(path) + "/hltanalysis/HltTree");
+
     for (auto& [r, tree] : inclusiveJetTrees)
       tree->Add(TString(path + "/" + inclusiveJetPaths.at(r)));
   }
@@ -673,6 +700,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   
   if (needsHiTree)
     data.AddFriend(&HiTree, "HiTree");
+
+  if (requireMCTrigger)
+    data.AddFriend(&hltanalysis, "hltanalysis");
 
   for (auto& [r, tree] : inclusiveJetTrees)
     data.AddFriend(tree.get(), Form("jetTreeR0%d", r));
@@ -686,6 +716,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     throw std::runtime_error("Inclusive lepton/skim chain entry count mismatch");
   if (needsHiTree && HiTree.GetEntries() != total_events)
     throw std::runtime_error("Inclusive lepton/hi chain entry count mismatch");
+  if (requireMCTrigger && hltanalysis.GetEntries() != total_events)
+    throw std::runtime_error("Inclusive lepton/HLT chain entry count mismatch");
   
   for (auto& [r, tree] : inclusiveJetTrees) {
     if (tree->GetEntries() != total_events)
@@ -738,6 +770,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       eventFilterReaders.emplace_back(std::make_unique<TTreeReaderValue<Int_t>>(
           fReader, ("skimanalysis." + filter).c_str()));
   }
+
+  // ------------------------------------------------------------
+  // Optional trigger decision (MC only)
+  // ------------------------------------------------------------
+  std::unique_ptr<TTreeReaderValue<Int_t>> triggerReader;
+  if (requireMCTrigger)
+    triggerReader = std::make_unique<TTreeReaderValue<Int_t>>(
+        fReader, ("hltanalysis." + triggerPath).c_str());
 
   // ------------------------------------------------------------
   // Generator event weight (MC only)
@@ -890,11 +930,24 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
 
   NormalizationInfo normalization;
   normalization.book();
+  Long64_t nTriggerPassed = 0;
+  double sumTriggerPassedGenWeights = 0.0;
   
   while (fReader.Next()) {
     // retrieve the normalization info
     const auto genWeight = isData ? 1.0 : **genWeightReader;
     normalization.fill(genWeight);
+
+    // Keep the inclusive generator normalization before the trigger cut.
+    if (requireMCTrigger) {
+      const auto decision = **triggerReader;
+      if (decision != 0 && decision != 1)
+        throw std::runtime_error("Invalid or unavailable MC trigger decision: " + triggerPath);
+      if (decision == 0)
+        continue;
+      ++nTriggerPassed;
+      sumTriggerPassedGenWeights += genWeight;
+    }
 
     // Apply the same PbPb event-quality requirements to Data and MC.
     // Keep normalization above these cuts: the denominator includes every
@@ -1186,13 +1239,21 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   if (normalization.nEvents != total_events)
     throw std::runtime_error("Incomplete inclusive event loop");
 
+  if (requireMCTrigger) {
+    if (nTriggerPassed == 0)
+      throw std::runtime_error("No events passed the required MC trigger");
+    std::cout << "MC trigger passed: " << nTriggerPassed << " / " << normalization.nEvents
+              << "; sum of passing generator weights: " << sumTriggerPassedGenWeights << std::endl;
+  }
+
   const std::string correction_label = corrected_electrons ? "corrected" : "uncorrected";
   TString outputName = Form(
-      "inclusive_%s_%s_%s_%s%s.root",
+      "inclusive_%s_%s_%s_%s%s%s.root",
       collision_type,
       sample_name,
       lepton.c_str(),
       correction_label.c_str(),
+      requireMCTrigger ? "_HLT" : "",
       eventWeights ? "_rhoVzWeighted" : "");
 
   TFile output(outputName, "RECREATE");
@@ -1219,6 +1280,13 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   TParameter<int>("correctedElectrons", isElectron && corrected_electrons).Write();
   TNamed("leptonTree", leptonTree).Write();
   TNamed("inputFileList", input_file_list.c_str()).Write();
+  // Data is already trigger-skimmed upstream. Record the optional MC-only
+  // selection separately from the shared offline selection lists.
+  TNamed("mcTriggerPath", triggerPath.c_str()).Write();
+  if (requireMCTrigger) {
+    TParameter<Long64_t>("nTriggerPassed", nTriggerPassed).Write();
+    TParameter<double>("sumTriggerPassedGenWeights", sumTriggerPassedGenWeights).Write();
+  }
   TNamed("eventWeight", isData ? "unit" :
       eventWeights ? "generator weight * rho * vz" : "generator weight").Write();
   if (eventWeights) {
