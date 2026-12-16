@@ -463,6 +463,11 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   // Preliminary lepton selection
   constexpr auto leptonPtMin = 20.0;
   constexpr auto muonEtaMax = 2.4;
+  // Id and isolation Requirements
+  constexpr auto muonIdName = "TightID";
+  constexpr auto muonIsolationName = "MVAIsoWP95";
+  constexpr auto electronIdName =  "MVAIdWP95";
+  constexpr auto electronIsolationName = "MVAIsoWP95";
 
   // Z candidate selection: nominal thresholds from the Trieste dimuon analysis.
   constexpr auto zMassMin = 60.0;
@@ -471,9 +476,8 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
   constexpr auto zPtMax = 9999.0;
 
   // Active lepton and dilepton diagnostic stages.
-  // Identification and isolation cuts will be added later.
   const std::vector<std::string> leptonStages = {
-      "Inclusive", "Kinematic", "PairSelection"
+      "Inclusive", "Kinematic", "ID", "Isolation", "PairSelection"
   };
   const std::vector<std::string> zStages = {
       "Inclusive", "LeptonSelection", "MassSelection", "PtSelection", "JetSelection"
@@ -521,6 +525,14 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       return false;
     return true;
   };
+
+  const auto passLeptonId = [&](const WorkingPoint& wp, int i){
+    return isMuon ? (*wp[muonIdName].muon)[i] : (*wp[electronIdName].electron)[i] > 0;
+  }
+
+  const auto passLeptonIsolation = [&](const WorkingPoint& wp, int i){
+    return isMuon ? (*wp[muonIsolationName].muon)[i] : (*wp[electronIsolationName].electron)[i] > 0;
+  }
 
   const TString collision_name = collision_type;
   const TString file_name = sample_name;
@@ -847,7 +859,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     genWeightReader = std::make_unique<TTreeReaderValue<Float_t>>(fReader, "HiTree.weight");
 
   // ------------------------------------------------------------
-  // Lepton working-point readers (MC)
+  // Lepton working-point readers
   // ------------------------------------------------------------
   std::map<std::string, WorkingPoint> workingPoints;
 
@@ -866,7 +878,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       wp.electron = std::make_unique<TTreeReaderArray<int>>(fReader, branch.c_str());
   };
 
-  if (!isData && total_events > 0) {
+  if (total_events > 0) {
     if (isMuon) {
       initWPReader("TightID", "recoIDTight");
 
@@ -1167,13 +1179,16 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         }
       }
 
-      // ------------------------------------------------------------
-      // Inclusive and kinematic single-lepton distributions
-      // ------------------------------------------------------------
+      // -----------------------------------------------------------------
+      // Inclusive, kinematic, ID and Isolaton single-lepton distributions
+      // -----------------------------------------------------------------
       // Single-lepton diagnostics in every event, before OS pairing.
       auto& inclusiveLeptons = hist.leptonHistograms.at("Inclusive");
       auto& kinematicLeptons = hist.leptonHistograms.at("Kinematic");
-      auto nKinematicLeptons = 0;
+      auto& idLeptons = hist.leptonHistograms.at("ID");
+      auto& isolationLeptons = hist.leptonHistograms.at("Isolation");
+
+      auto nKinematicLeptons = 0, nIdLeptons = 0, nIsolationLeptons = 0;
       for (auto i = 0; i < *nReco; ++i) {
         TLorentzVector p4;
         p4.SetPtEtaPhiM(recoPt[i], recoEta[i], recoPhi[i], leptonMass);
@@ -1182,9 +1197,19 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
           kinematicLeptons.fill(p4, eventWeight);
           ++nKinematicLeptons;
         }
+        if (passLeptonId(workingPoints, i)) {
+          idLeptons.fill(p4, eventWeight);
+          ++nIdLeptons;
+        }
+        if (passLeptonIsolation(workingPoints, i)) {
+          isolationLeptons.fill(p4, eventWeight);
+          ++nIsolationLeptons;
+        }
       }
       inclusiveLeptons.h_nlepton.Fill(*nReco, eventWeight);
       kinematicLeptons.h_nlepton.Fill(nKinematicLeptons, eventWeight);
+      idLeptons.h_nlepton.Fill(nIdLeptons, eventWeight);
+      isolationLeptons.h_nlepton.Fill(nIsolationLeptons, eventWeight);
 
       // ------------------------------------------------------------
       // Opposite-sign dilepton reconstruction
