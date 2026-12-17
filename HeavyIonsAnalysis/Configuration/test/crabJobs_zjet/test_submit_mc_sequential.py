@@ -219,7 +219,8 @@ class DYPartitionTest(unittest.TestCase):
                   "jobList": [("finished", str(i)) for i in range(1, 10)]
                              + [("transferring", "10")],
                   "jobsPerStatus": {"finished": 9, "transferring": 1}}
-        with patch("submit_data_sequential.crabCommand", return_value=result):
+        with patch.dict(driver.wait_for_completion.__globals__,
+                        {"crabCommand": lambda *args, **kwargs: result}):
             with self.assertRaises(RuntimeError):
                 driver.wait_for_completion(driver.project_path(0, REQUEST), 1,
                                            transfer_tail_percent=10, expected_jobs=100)
