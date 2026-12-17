@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -230,6 +231,124 @@ bool compatibleBinning(const TH1& data, const TH1& mc) {
       return false;
   }
   return true;
+}
+
+// Comparison-only yield factors at the Z pT selection. Use the same
+// absolute normalization convention for both MC inputs. Never fit a separate
+// factor for each histogram or each later selection stage.
+using CentralityYieldFactors = std::map<std::string, double>;
+constexpr const char* yieldMatchAnchor = "Z/PtSelection/h_avg_rho";
+
+bool yieldMatchClose(double a, double b, double extraScale = 0.0) {
+  return std::isfinite(a) && std::isfinite(b) &&
+      std::abs(a - b) <= 1e-8 * std::max({1.0, std::abs(a), std::abs(b), extraScale});
+}
+
+CentralityYieldFactors deriveYieldMatchFactors(TFile& before, TFile& after,
+                                                double beforeSumGenWeights) {
+  if (readMetadata(before, "collisionSystem") != "PbPb" ||
+      readMetadata(after, "collisionSystem") != "PbPb" ||
+      readMetadata(before, "eventWeight") != "generator weight" ||
+      readMetadata(after, "eventWeight") != "generator weight * rho * vz (by centrality)")
+    throw std::runtime_error("Yield matching requires unweighted PbPb MC and centrality-dependent rho/vz MC");
+
+  // Both outputs must represent the same generator sample and trigger.
+  for (const auto* key : {"sampleName", "collisionType", "leptonChannel", "mcTriggerPath"}) {
+    if (readMetadata(before, key) != readMetadata(after, key))
+      throw std::runtime_error(std::string("Incompatible yield-match MC metadata: ") + key);
+  }
+  for (const auto* key : {"nEvents", "nTriggerPassed"}) {
+    const auto path = std::string("Metadata/") + key;
+    auto* a = before.Get<TParameter<Long64_t>>(path.c_str());
+    auto* b = after.Get<TParameter<Long64_t>>(path.c_str());
+    if (((a == nullptr) != (b == nullptr)) || (a && b && a->GetVal() != b->GetVal()) ||
+        (std::string(key) == "nEvents" && !a))
+      throw std::runtime_error("Incompatible yield-match MC counts: " + path);
+  }
+  const auto* afterSum = after.Get<TParameter<double>>("Metadata/sumGenWeights");
+  if (!afterSum || afterSum->GetVal() <= 0.0 ||
+      !yieldMatchClose(beforeSumGenWeights, afterSum->GetVal()))
+    throw std::runtime_error("Yield-match MC inputs have different generator normalization");
+
+  CentralityYieldFactors factors;
+  for (const auto* stage : {"Cen0_30", "Cen30_80", "Cen80_100"}) {
+    const std::string path = std::string(stage) + "/" + yieldMatchAnchor;
+    auto* a = before.Get<TH1>(path.c_str());
+    auto* b = after.Get<TH1>(path.c_str());
+    const auto directory = path.substr(0, path.find_last_of('/'));
+    const auto selA = readSelections(before, directory);
+    const auto selB = readSelections(after, directory);
+    if (!a || !b || !compatibleBinning(*a, *b) ||
+        !selA || !selB || *selA != *selB)
+      throw std::runtime_error("Incompatible or missing yield-match anchor: " + path);
+
+    const double raw = a->Integral(0, a->GetNbinsX() + 1);
+    const double corrected = b->Integral(0, b->GetNbinsX() + 1);
+    if (!std::isfinite(raw) || !std::isfinite(corrected) || raw <= 0.0 || corrected <= 0.0)
+      throw std::runtime_error("Non-positive or invalid yield-match anchor: " + path);
+
+    // Account for tiny differences in floating-point accumulation of the
+    // same generator denominator between serial and merged analyses.
+    const double factor = (corrected / afterSum->GetVal()) / (raw / beforeSumGenWeights);
+    if (!std::isfinite(factor) || factor <= 0.0)
+      throw std::runtime_error("Invalid yield-match factor: " + path);
+    if (std::string(stage) == "Cen80_100" && !yieldMatchClose(factor, 1.0))
+      throw std::runtime_error("Expected unchanged 80-100% MC in yield-match reference");
+    factors.emplace(stage, std::string(stage) == "Cen80_100" ? 1.0 : factor);
+    std::cout << "Yield match " << stage << ": original=" << raw
+              << ", corrected=" << corrected << ", factor=" << factors.at(stage) << std::endl;
+  }
+  return factors;
+}
+
+// Work only with detached clones: inclusive reconstruction must always
+// read unscaled exclusive histograms, even after they have been plotted.
+std::unique_ptr<TH1> yieldMatchedHistogram(TFile& before, const std::string& path,
+                                           const TH1& original,
+                                           const CentralityYieldFactors& factors) {
+  const auto slash = path.find('/');
+  const std::string stage = path.substr(0, slash);
+  auto result = std::unique_ptr<TH1>(static_cast<TH1*>(original.Clone()));
+  result->SetDirectory(nullptr);
+  if (stage != "Cen0_100") {
+    const auto factor = factors.find(stage);
+    if (factor == factors.end())
+      return nullptr;
+    result->Scale(factor->second);
+    return result;
+  }
+
+  // The inclusive histogram must equal the sum of the three disjoint
+  // classes, bin by bin (including flow bins and sum of squared weights).
+  // If a histogram exists only inclusively or has class-dependent binning,
+  // skip it rather than assign an incorrect inclusive correction.
+  std::vector<std::pair<TH1*, double>> components;
+  for (const auto& [className, factor] : factors) {
+    auto* h = before.Get<TH1>((className + path.substr(slash)).c_str());
+    if (!h || !compatibleBinning(original, *h) || h->GetSumw2N() == 0)
+      return nullptr;
+    components.emplace_back(h, factor);
+  }
+  for (int bin = 0; bin <= original.GetNbinsX() + 1; ++bin) {
+    double sum = 0.0, sumAbs = 0.0, variance = 0.0;
+    for (const auto& [h, factor] : components) {
+      const auto n = h->GetBinContent(bin);
+      sum += n;
+      sumAbs += std::abs(n);
+      const auto error = h->GetBinError(bin);
+      variance += error * error;
+    }
+    const double originalError = original.GetBinError(bin);
+    if (!yieldMatchClose(sum, original.GetBinContent(bin), sumAbs + std::sqrt(variance)) ||
+        !yieldMatchClose(variance, originalError * originalError))
+      return nullptr;
+  }
+  result->Reset();
+  for (const auto& [h, factor] : components) {
+    if (!result->Add(h, factor))
+      throw std::runtime_error("Could not reconstruct yield-matched inclusive histogram: " + path);
+  }
+  return result;
 }
 
 void printMassYields(const TH1& data, const TH1& mc, const std::string& path) {
@@ -463,7 +582,8 @@ void h_stack_Zll(const char* dataFileName,
                  double xsec_pb,
                  double nuclearScaling,
                  const char* outputFileName = "stack_plots.root",
-                 bool exportPDF = true) {
+                 bool exportPDF = true,
+                 const char* yieldReferenceMCFileName = "") {
   // 6.1. Initialize plotting style and open the analysis files.
   using namespace zllstack;
   setTDRStyle();
@@ -508,8 +628,20 @@ void h_stack_Zll(const char* dataFileName,
     return std::string(input) == outputFileName ||
            std::filesystem::equivalent(input, outputFileName, ec);
   };
-  if (sameFile(dataFileName) || sameFile(mcFileName))
-    throw std::runtime_error("Output file must differ from both inputs");
+  const bool yieldMatched = yieldReferenceMCFileName && *yieldReferenceMCFileName;
+  if (sameFile(dataFileName) || sameFile(mcFileName) ||
+      (yieldMatched && sameFile(yieldReferenceMCFileName)))
+    throw std::runtime_error("Output file must differ from all inputs");
+
+  CentralityYieldFactors yieldFactors;
+  if (yieldMatched) {
+    TDirectory::TContext context;
+    TFile reference(yieldReferenceMCFileName, "READ");
+    if (reference.IsZombie() || reference.TestBit(TFile::kRecovered))
+      throw std::runtime_error("Cannot open intact yield-match MC reference");
+    checkConfiguration(dataFile, reference);
+    yieldFactors = deriveYieldMatchFactors(mcFile, reference, sumGenWeights);
+  }
 
   std::vector<std::string> histPaths;
   collectHistograms(&dataFile, "", histPaths);
@@ -521,6 +653,19 @@ void h_stack_Zll(const char* dataFileName,
   TFile outputFile(outputFileName, "RECREATE");
   if (outputFile.IsZombie())
     throw std::runtime_error("Cannot create output file");
+  if (yieldMatched) {
+    auto* metadata = outputFile.mkdir("Metadata");
+    if (!metadata)
+      throw std::runtime_error("Cannot create yield-match metadata");
+    TDirectory::TContext context(metadata);
+    TNamed("comparisonMode", "centrality-yield-matched uncorrected MC").Write();
+    TNamed("yieldMatchBaselineMC", mcFileName).Write();
+    TNamed("yieldMatchReferenceMC", yieldReferenceMCFileName).Write();
+    TNamed("yieldMatchAnchor", yieldMatchAnchor).Write();
+    TNamed("yieldMatchUncertainty", "fixed yield factors; MC statistical errors scaled by the factors").Write();
+    for (const auto& [stage, factor] : yieldFactors)
+      TParameter<double>(("yieldMatchFactor_" + stage).c_str(), factor).Write();
+  }
 
   // Keep the PDF tree next to the ROOT output, with a separate name for
   // each comparison. Mirror the full ROOT histogram paths below it.
@@ -538,6 +683,7 @@ void h_stack_Zll(const char* dataFileName,
   const bool inclusiveRhoNormalization = centralityDependentRhoVz &&
       readMetadata(mcFile, "rhoNormalization") == "inclusive";
   const char* mcLabel =
+      yieldMatched ? "DY (yield matched)" :
       inclusiveRhoNormalization ? "DY (#rho incl. norm., v_{z})" :
       centralityDependentRhoVz ? "DY (#rho, v_{z} by centrality)" :
       mcWeight == "generator weight * centrality" ? "DY (centrality)" :
@@ -595,13 +741,25 @@ void h_stack_Zll(const char* dataFileName,
       continue;
     }
 
-    // One inclusive normalization factor for all centralities and stages.
+    // Keep the generator denominator inclusive; optionally apply a fixed
+    // comparison-only factor to each disjoint centrality class first.
+    std::unique_ptr<TH1> matchedMC;
+    if (yieldMatched) {
+      matchedMC = yieldMatchedHistogram(mcFile, histPath, *h_mc, yieldFactors);
+      if (!matchedMC) {
+        std::cerr << "WARNING: Cannot reconstruct yield-matched histogram; skipping: "
+                  << histPath << std::endl;
+        continue;
+      }
+      h_mc = matchedMC.get();
+    }
     h_mc->Scale(scale);
     if (std::string(h_data->GetName()) == "h_mass_os")
       printMassYields(*h_data, *h_mc, histPath);
 
     const auto pdfPath = exportPDF ? pdfDirectory / (histPath + ".pdf") : std::filesystem::path{};
-    const char* plotMCLabel = centralityDependentRhoVz && histPath.rfind("Cen80_100/", 0) == 0
+    const char* plotMCLabel = (centralityDependentRhoVz || yieldMatched) &&
+        histPath.rfind("Cen80_100/", 0) == 0
         ? "DY" : mcLabel;
     drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath),
               label, selections, plotMCLabel, pdfPath);
@@ -624,7 +782,8 @@ void h_stack_Zll(const char* dataFileName,
 // A named profile supplies the same inputs from StackConfig_Zll.h.
 void h_stack_Zll(const char* configuration,
                  const char* outputFileName = nullptr,
-                 bool exportPDF = true) {
+                 bool exportPDF = true,
+                 const char* yieldReferenceMCFileName = "") {
   using namespace zllstack;
 
   const auto it = stackConfigurations.find(configuration);
@@ -650,5 +809,5 @@ void h_stack_Zll(const char* configuration,
               sample.xsec_pb,
               config.nuclearScaling,
               outputFileName ? outputFileName : config.outputFileName.c_str(),
-              exportPDF);
+              exportPDF, yieldReferenceMCFileName);
 }
