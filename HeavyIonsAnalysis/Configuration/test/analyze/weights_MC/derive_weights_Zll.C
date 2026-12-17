@@ -302,6 +302,8 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // skipRho derives vz directly after centrality, with no rho correction.
 // It requires centralityRebin > 0.
 // Default to the full Z candidate selection, before any jet requirements.
+// centralityStage selects the derivation sample, not a centrality weight.
+// Noninclusive derivations are for closure studies until event-level support exists.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho_vz.root",
@@ -310,7 +312,8 @@ void derive_weights_Zll(const char* dataFileName,
                         int vzRebin = 1,
                         int centralityRebin = 0,
                         bool allowZeroNetMCRho = false,
-                        bool skipRho = false) {
+                        bool skipRho = false,
+                        const char* centralityStage = "Cen0_100") {
   using namespace zllweights;
 
   if (skipRho && centralityRebin <= 0)
@@ -319,6 +322,10 @@ void derive_weights_Zll(const char* dataFileName,
   if (stage != "Inclusive" && stage != "LeptonSelection" &&
       stage != "MassSelection" && stage != "PtSelection")
     throw std::runtime_error("Use Inclusive, LeptonSelection, MassSelection or PtSelection before the jet selection");
+  const std::string centrality = centralityStage;
+  if (centrality != "Cen0_100" && centrality != "Cen0_30" &&
+      centrality != "Cen30_80" && centrality != "Cen80_100")
+    throw std::runtime_error("Unknown centrality stage: " + centrality);
 
   const auto sameFile = [&](const char* input) {
     std::error_code ec;
@@ -333,7 +340,7 @@ void derive_weights_Zll(const char* dataFileName,
   if (dataFile.IsZombie() || mcFile.IsZombie())
     throw std::runtime_error("Cannot open input analysis files");
 
-  const std::string directory = "Cen0_100/Z/" + stage;
+  const std::string directory = centrality + "/Z/" + stage;
   const std::string histPath = directory + "/h_avg_rho";
   checkInputs(dataFile, mcFile, directory);
   auto& dataSource = require<TH1D>(dataFile, histPath);
@@ -494,7 +501,9 @@ void derive_weights_Zll(const char* dataFileName,
   meta->cd();
   TNamed("weightType", skipRho ? "sequential centrality and vz shapes; preliminary" :
       cenWeights ? "sequential centrality, rho and vz shapes; preliminary" :
-      "centrality-inclusive sequential rho and vz shapes; preliminary").Write();
+      centrality == "Cen0_100" ? "centrality-inclusive sequential rho and vz shapes; preliminary" :
+      "centrality-selected sequential rho and vz shapes; preliminary").Write();
+  TNamed("derivationCentrality", centrality.c_str()).Write();
   TNamed("collisionType", metadata(dataFile, "collisionType").c_str()).Write();
   TNamed("collisionSystem", "PbPb").Write();
   TNamed("leptonChannel", metadata(dataFile, "leptonChannel").c_str()).Write();

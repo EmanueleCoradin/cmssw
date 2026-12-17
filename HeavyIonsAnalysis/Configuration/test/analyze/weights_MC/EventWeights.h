@@ -40,6 +40,13 @@ public:
     auto* correction = file.Get<TParameter<int>>("Metadata/correctedElectrons");
     if (!correction || correction->GetVal() != static_cast<int>(correctedElectrons))
       throw std::runtime_error("Incompatible electron energy correction in weight file");
+    // The current reader applies one weight prescription to all events.
+    // Legacy files without this metadata were derived in Cen0_100.
+    if (auto* centrality = file.Get<TNamed>("Metadata/derivationCentrality")) {
+      if (std::string(centrality->GetTitle()) != "Cen0_100")
+        throw std::runtime_error("Centrality-selected weights are for closure studies; "
+                                 "global event reweighting requires Cen0_100 weights");
+    }
     const auto order = metadata("correctionOrder");
     const bool skipRho = order == "centrality then vz";
     if (order == "centrality then rho then vz" || skipRho) {
