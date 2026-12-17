@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Export full and automatically zoomed PNGs from PbPb23 Zee stack canvases.
+
+Run inside the CMSSW environment (PyROOT is required). No event input is read,
+and the original stack ROOT files are opened read-only.
+"""
+
+import argparse
+from array import array
+from itertools import islice
+import math
+from pathlib import Path
+
+
+STACKS = ("stack_raw.root", "stack_yield_matched.root", "stack_rhoVzWeighted.root")
+
+
+def occupied_range(values, errors, trim_fraction):
+    """Return inclusive 1-based bin range, or None for an empty histogram.
+
+    Without trimming, nonzero uncertainties count as occupied (important for
+    signed MC weights). With trimming, discard at most half the specified
+    absolute-content fraction per tail; still retain uncertainty-only bins
+    when the total absolute content is zero.
+    """
+    if not all(math.isfinite(x) for x in (*values, *errors)):
+        raise ValueError("Non-finite histogram bin content or error")
+    occupied = [i for i, (v, e) in enumerate(zip(values, errors), 1) if v != 0 or e != 0]
+    if not occupied:
+        return None
+    weights = [abs(v) for v in values]
+    total = math.fsum(weights)
+    if trim_fraction == 0 or total == 0:
+        return occupied[0], occupied[-1]
+    budget = total * trim_fraction / 2
+    first, last = 1, len(weights)
+    cumulative = 0.0
+    while first < last and cumulative + weights[first - 1] <= budget:
+        cumulative += weights[first - 1]
+        first += 1
+    cumulative = 0.0
+    while last > first and cumulative + weights[last - 1] <= budget:
+        cumulative += weights[last - 1]
+        last -= 1
+    return first, last
+
+
+def merge_range(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a[0], b[0]), max(a[1], b[1])
+
+
+def ratio_limits(extents):
+    """Use every visible finite ratio point and uncertainty-band endpoint."""
+    if not extents:
+        return None
+    lo = min(0.9, min(x[0] for x in extents))
+    hi = max(1.1, max(x[1] for x in extents))
+    pad = 0.08 * (hi - lo)
+    return (max(0.0, lo - pad) if lo >= 0 else lo - pad, hi + pad)
+
+
+def keys(directory):
+    """Return the latest cycle of each key, once."""
+    names = sorted({str(k.GetName()) for k in directory.GetListOfKeys()})
+    return (directory.GetKey(name) for name in names)
+
+
+def canvas_keys(ROOT, directory, prefix=Path()):
+    for key in keys(directory):
+        name = str(key.GetName())
+        cls = ROOT.TClass.GetClass(key.GetClassName())
+        if not cls:
+            continue
+        path = prefix / name
+        if cls.InheritsFrom(ROOT.TDirectory.Class()):
+            yield from canvas_keys(ROOT, directory.GetDirectory(name), path)
+        elif cls.InheritsFrom(ROOT.TCanvas.Class()):
+            yield path, key
+
+
+def components(canvas):
+    upper = canvas.GetPrimitive("upper")
+    lower = canvas.GetPrimitive("lower")
+    if not upper or not lower:
+        raise RuntimeError(f"Missing stack pads in {canvas.GetName()}")
+    stack = upper.GetPrimitive("stack")
+    data = upper.GetPrimitive(canvas.GetName())
+    frame = lower.GetPrimitive("ratioFrame")
+    if not stack or not data or not frame or not data.InheritsFrom("TH1"):
+        raise RuntimeError(f"Unexpected stack canvas structure: {canvas.GetName()}")
+    mc = list(stack.GetHists())
+    if len(mc) != 1:
+        raise RuntimeError("Expected the current single-DY stack implementation")
+    return upper, lower, stack, data, mc[0], frame
+
+
+def bin_edges(hist):
+    axis = hist.GetXaxis()
+    return tuple(axis.GetBinLowEdge(i) for i in range(1, hist.GetNbinsX() + 2))
+
+
+def hist_values(hist):
+    n = hist.GetNbinsX()
+    return ([hist.GetBinContent(i) for i in range(1, n + 1)],
+            [hist.GetBinError(i) for i in range(1, n + 1)])
+
+
+def inspect(canvas, trim_fraction):
+    _, _, _, data, mc, frame = components(canvas)
+    edges = bin_edges(data)
+    if edges != bin_edges(mc) or edges != bin_edges(frame):
+        raise RuntimeError("Inconsistent histogram binning within canvas")
+    if any(data.GetXaxis().GetBinLabel(i) for i in range(1, data.GetNbinsX() + 1)):
+        return edges, (1, data.GetNbinsX())  # preserve categorical axes
+    bounds = None
+    for hist in (data, mc):
+        bounds = merge_range(bounds, occupied_range(*hist_values(hist), trim_fraction))
+    return edges, bounds
+
+
+def export(canvas, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.Modified()
+    canvas.Update()
+    canvas.Print(str(path), "png")
+    if not path.is_file() or path.stat().st_size == 0:
+        raise RuntimeError(f"PNG export failed: {path}")
+
+
+def make_pad(ROOT, source, canvas):
+    """Recreate the source pad's geometry and style without its stale frame."""
+    canvas.cd()
+    pad = ROOT.TPad(source.GetName(), "", source.GetXlowNDC(), source.GetYlowNDC(),
+                    source.GetXlowNDC() + source.GetWNDC(),
+                    source.GetYlowNDC() + source.GetHNDC())
+    for attr in ("LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
+                 "Tickx", "Ticky", "Gridx", "Gridy", "FillColor", "FillStyle",
+                 "FrameFillColor", "FrameFillStyle", "FrameLineColor",
+                 "FrameLineStyle", "FrameLineWidth", "BorderMode", "BorderSize"):
+        getattr(pad, "Set" + attr)(getattr(source, "Get" + attr)())
+    pad.Draw()
+    # The caller keeps this proxy alive until the canvas has been printed.
+    return pad
+
+
+def draw_frame(ROOT, pad, template, edges, first, last, ymin, ymax, name):
+    """Draw a fresh histogram frame with the requested physical bin edges.
+
+    Do not use SetRangeUser on the streamed THStack: its cached drawing
+    histogram can be rebuilt on repaint in ROOT 6.26. The new frame's actual
+    bin limits are the desired zoom limits, independent of any range bits.
+    """
+    pad.cd()
+    frame = ROOT.TH1D(name, "", last - first + 1,
+                      array("d", edges[first - 1:last + 1]))
+    frame.SetDirectory(0)
+    frame.SetStats(False)
+    for target, source in ((frame.GetXaxis(), template.GetXaxis()),
+                           (frame.GetYaxis(), template.GetYaxis())):
+        target.ImportAttributes(source)
+        target.SetTitle(source.GetTitle())
+    # Preserve categorical labels when present (inspect uses their full range).
+    for i in range(first, last + 1):
+        label = template.GetXaxis().GetBinLabel(i)
+        if label:
+            frame.GetXaxis().SetBinLabel(i - first + 1, label)
+    frame.SetMinimum(ymin)
+    frame.SetMaximum(ymax)
+    frame.Draw("AXIS")
+    return frame
+
+
+def validate_axes(canvas, pads, xmin, xmax):
+    """Reject an export if either repainted pad has the wrong x limits."""
+    for pad in pads:
+        if not (math.isclose(pad.GetUxmin(), xmin, rel_tol=1e-8, abs_tol=1e-8)
+                and math.isclose(pad.GetUxmax(), xmax, rel_tol=1e-8, abs_tol=1e-8)):
+            raise RuntimeError(f"X-axis update failed for {canvas.GetName()}/{pad.GetName()}: "
+                               f"expected [{xmin}, {xmax}], got [{pad.GetUxmin()}, {pad.GetUxmax()}]")
+
+
+def zoom(ROOT, canvas, edges, bounds, padding, path):
+    upper, lower, stack, data, mc, frame = components(canvas)
+    n = data.GetNbinsX()
+    first, last = bounds if bounds is not None else (1, n)
+    first, last = max(1, first - padding), min(n, last + padding)
+    xmin, xmax = edges[first - 1], edges[last]
+
+    # Use the original upper y range, including the annotation headroom.
+    # GetHistogram is used only as a style template, never as the new frame.
+    canvas.Update()
+    upper_template = stack.GetHistogram()
+    if not upper_template:
+        raise RuntimeError("Missing THStack drawing histogram")
+    extents = []
+    for name in ("dataMCRatio", "mcRatioStatBand"):
+        graph = lower.GetPrimitive(name)
+        if not graph:
+            continue
+        for i in range(graph.GetN()):
+            x, y = graph.GetPointX(i), graph.GetPointY(i)
+            err = graph.GetErrorY(i)
+            if xmin <= x < xmax and all(math.isfinite(v) for v in (x, y, err)):
+                extents.append((y - err, y + err))
+    limits = ratio_limits(extents)
+    if limits is None:
+        limits = lower.GetUymin(), lower.GetUymax()
+
+    result = ROOT.TCanvas(str(canvas.GetName()) + "_zoom", "",
+                          canvas.GetWw(), canvas.GetWh())
+    result.SetCanvasSize(canvas.GetWw(), canvas.GetWh())
+    # Hold the pads and explicit frames until export and canvas cleanup.
+    keep = []
+    try:
+        top = make_pad(ROOT, upper, result)
+        bottom = make_pad(ROOT, lower, result)
+        keep.extend((top, bottom))
+        top_frame = draw_frame(ROOT, top, upper_template, edges, first, last,
+                               upper.GetUymin(), upper.GetUymax(), "zoomUpperFrame")
+        keep.append(top_frame)
+        top_frame.GetXaxis().SetTitle("")
+        top_frame.GetXaxis().SetLabelSize(0.0)
+
+        # The checked-in stack has exactly one DY component; draw its histogram
+        # directly on the explicit frame, preserving style and signed contents.
+        # DrawCopy/DrawClone avoid sharing pad-owned primitives between canvases.
+        mc.DrawCopy("HIST SAME")
+        band = upper.GetPrimitive("mcStatBand")
+        if band and band.GetN():
+            band.DrawClone("2 SAME")
+        data.DrawCopy("E1 SAME")
+        for obj in upper.GetListOfPrimitives():
+            if obj.InheritsFrom("TLegend") or obj.InheritsFrom("TLatex"):
+                obj.DrawClone()
+        top.RedrawAxis()
+
+        bottom_frame = draw_frame(ROOT, bottom, frame, edges, first, last,
+                                  *limits, "zoomRatioFrame")
+        keep.append(bottom_frame)
+        band = lower.GetPrimitive("mcRatioStatBand")
+        if band and band.GetN():
+            band.DrawClone("2 SAME")
+        for obj in lower.GetListOfPrimitives():
+            if obj.InheritsFrom("TLine") and obj.GetY1() == 1 and obj.GetY2() == 1:
+                line = obj.DrawClone("SAME")
+                line.SetX1(xmin)
+                line.SetX2(xmax)
+        points = lower.GetPrimitive("dataMCRatio")
+        if points and points.GetN():
+            points.DrawClone("P SAME")
+        bottom.RedrawAxis()
+
+        result.cd()
+        top.Modified()
+        bottom.Modified()
+        result.Modified()
+        result.Update()
+        validate_axes(result, (top, bottom), xmin, xmax)
+        # Revalidate after printing as well, so a repaint cannot silently
+        # restore the original x range.
+        export(result, path)
+        try:
+            validate_axes(result, (top, bottom), xmin, xmax)
+        except RuntimeError:
+            path.unlink()
+            raise
+    finally:
+        result.Close()
+
+
+def open_stack(ROOT, path):
+    f = ROOT.TFile.Open(str(path), "READ")
+    if not f or f.IsZombie() or f.TestBit(ROOT.TFile.kRecovered):
+        raise RuntimeError(f"Cannot open intact stack file: {path}")
+    return f
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_dir", type=Path, help="Completed production_runs/PbPb23_Zee_MassSelection.* directory")
+    parser.add_argument("--output-dir", type=Path, help="New output directory (default: RUN_DIR/stack_png)")
+    parser.add_argument("--padding-bins", type=int, default=1, help="Extra bins on each side of the occupied range (default: 1)")
+    parser.add_argument("--trim-fraction", type=float, default=0.0,
+                        help="Optional total absolute-bin-content tail fraction per histogram (default: 0, no occupied-bin trimming)")
+    parser.add_argument("--max-canvases", type=int,
+                        help="Process at most this many canvases per stack file (smoke test)")
+    args = parser.parse_args()
+    if args.max_canvases is not None and args.max_canvases <= 0:
+        parser.error("--max-canvases must be positive")
+    if args.padding_bins < 0 or not 0 <= args.trim_fraction < 1:
+        parser.error("Require --padding-bins >= 0 and 0 <= --trim-fraction < 1")
+
+    run_dir = args.run_dir.resolve(strict=True)
+    for name in STACKS:
+        if not (run_dir / name).is_file():
+            parser.error(f"Missing {run_dir / name}; select a completed production run")
+    destination = args.output_dir.resolve() if args.output_dir else run_dir / "stack_png"
+    if destination.exists():
+        parser.error(f"Output directory already exists: {destination}; choose a new --output-dir")
+
+    import ROOT
+    ROOT.gROOT.SetBatch(True)
+
+    # First pass: obtain a common x window for each histogram path across all
+    # three comparisons (even where the MC support changes after weighting).
+    ranges = {}
+    counts = {}
+    for name in STACKS:
+        print(f"Inspecting {name}", flush=True)
+        f = open_stack(ROOT, run_dir / name)
+        count = 0
+        try:
+            for path, key in islice(canvas_keys(ROOT, f), args.max_canvases):
+                canvas = key.ReadObj()
+                try:
+                    edges, bounds = inspect(canvas, args.trim_fraction)
+                    if path in ranges:
+                        old_edges, old_bounds = ranges[path]
+                        if old_edges != edges:
+                            raise RuntimeError(f"Binning differs between stack files: {path}")
+                        bounds = merge_range(old_bounds, bounds)
+                    ranges[path] = edges, bounds
+                    count += 1
+                finally:
+                    canvas.Close()
+                    del canvas
+        finally:
+            f.Close()
+        if count == 0:
+            raise RuntimeError(f"No stack canvases found in {name}")
+        counts[name] = count
+
+    destination.mkdir(parents=True, exist_ok=False)
+    # Second pass: write the full view first; then adjust only the in-memory
+    # canvas and write the zoomed view. The input file is never written.
+    for name in STACKS:
+        print(f"Exporting {counts[name]} canvases from {name}", flush=True)
+        f = open_stack(ROOT, run_dir / name)
+        written = 0
+        try:
+            for path, key in islice(canvas_keys(ROOT, f), args.max_canvases):
+                canvas = key.ReadObj()
+                try:
+                    relative = Path(name).stem / path.parent / (path.name + ".png")
+                    export(canvas, destination / "full" / relative)
+                    zoom(ROOT, canvas, *ranges[path], args.padding_bins,
+                         destination / "zoom" / relative)
+                    written += 1
+                finally:
+                    canvas.Close()
+                    del canvas
+        finally:
+            f.Close()
+        if written != counts[name]:
+            raise RuntimeError(f"Canvas count changed in {name}")
+        print(f"Finished {name}: {written} full + {written} zoomed PNGs", flush=True)
+    print(f"PNG export completed: {destination}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
