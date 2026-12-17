@@ -470,7 +470,9 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
                                 const char* eventWeightFile = "",
                                 bool applyTrigger = true,
                                 bool centralityOnly = false,
-                                 bool studyJetMatching = false) {
+                                 bool studyJetMatching = false,
+                                const char* eventWeightFileCen0_30 = "",
+                                const char* eventWeightFileCen30_80 = "") {
   using namespace zll;
   using Clock = std::chrono::steady_clock;
   const auto analysisStart = Clock::now();
@@ -600,18 +602,44 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     std::cout << "No nominal trigger configured for " << collision_type << std::endl;
 
   // Event environment corrections are optional and only defined for PbPb MC.
-  std::unique_ptr<EventWeights> eventWeights;
-  if (centralityOnly && (!eventWeightFile || !*eventWeightFile))
+  std::unique_ptr<EventWeights> eventWeights, weightsCen0_30, weightsCen30_80;
+  const bool hasGlobalWeights = eventWeightFile && *eventWeightFile;
+  const bool hasCen0_30Weights = eventWeightFileCen0_30 && *eventWeightFileCen0_30;
+  const bool hasCen30_80Weights = eventWeightFileCen30_80 && *eventWeightFileCen30_80;
+  const bool useCentralityDependentWeights = hasCen0_30Weights || hasCen30_80Weights;
+  if (useCentralityDependentWeights &&
+      (!hasCen0_30Weights || !hasCen30_80Weights || hasGlobalWeights || centralityOnly))
+    throw std::runtime_error("Centrality-dependent rho/vz corrections require both class files "
+                             "and cannot be combined with global or centrality-only weights");
+  if (centralityOnly && !hasGlobalWeights)
     throw std::runtime_error("Centrality-only correction requires a weight file");
-  if (eventWeightFile && *eventWeightFile) {
-    if (isData || !isPbPb)
-      throw std::runtime_error("Event reweighting is supported only for PbPb MC");
-    eventWeights = std::make_unique<EventWeights>(
-        eventWeightFile, collision_type, lepton, isElectron && corrected_electrons, centralityOnly);
-    if (eventWeights->sourceMCTriggerPath() != triggerPath)
+  if ((hasGlobalWeights || useCentralityDependentWeights) && (isData || !isPbPb))
+    throw std::runtime_error("Event reweighting is supported only for PbPb MC");
+
+  const auto loadEventWeights = [&](const char* fileName, const char* expectedCentrality) {
+    auto weights = std::make_unique<EventWeights>(
+        fileName, collision_type, lepton, isElectron && corrected_electrons,
+        centralityOnly, expectedCentrality);
+    if (weights->sourceMCTriggerPath() != triggerPath)
       throw std::runtime_error("Event weights must be derived with the same MC trigger selection");
-    std::cout << "Using " << eventWeights->description() << " from " << eventWeightFile
-              << "\nDerived at " << eventWeights->sourceHistogram() << std::endl;
+    std::cout << "Using " << weights->description() << " from " << fileName
+              << "\nDerived at " << weights->sourceHistogram() << std::endl;
+    return weights;
+  };
+  if (useCentralityDependentWeights) {
+    weightsCen0_30 = loadEventWeights(eventWeightFileCen0_30, "Cen0_30");
+    weightsCen30_80 = loadEventWeights(eventWeightFileCen30_80, "Cen30_80");
+    // The two weights must describe the same input samples and Z selection.
+    const auto& hist0 = weightsCen0_30->sourceHistogram();
+    const auto& hist1 = weightsCen30_80->sourceHistogram();
+    if (weightsCen0_30->sourceDataFile() != weightsCen30_80->sourceDataFile() ||
+        weightsCen0_30->sourceMCFile() != weightsCen30_80->sourceMCFile() ||
+        hist0.substr(hist0.find('/')) != hist1.substr(hist1.find('/')))
+      throw std::runtime_error("Centrality-dependent weights must use the same source samples and selection");
+    std::cout << "Centrality-dependent rho/vz corrections: 0-30%, 30-80%; "
+              << "unity correction in 80-100%" << std::endl;
+  } else if (hasGlobalWeights) {
+    eventWeights = loadEventWeights(eventWeightFile, "Cen0_100");
   }
 
   // Use a placeholder centrality for the pp case
@@ -1228,10 +1256,15 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     // histogram or centrality interval. Keep the generator denominator above
     // all selections and corrections. With no weight file, retain lazy rho
     // evaluation after OS pairing, as in the original analysis.
-    const bool usesRhoWeights = eventWeights && eventWeights->usesRho();
+    // Choose a single prescription from disjoint hiBin intervals, not from
+    // the (overlapping) histogram categories. In 80-100% use generator weight only.
+    const EventWeights* weights = useCentralityDependentWeights
+        ? (hiBin < 60 ? weightsCen0_30.get() : hiBin < 160 ? weightsCen30_80.get() : nullptr)
+        : eventWeights.get();
+    const bool usesRhoWeights = weights && weights->usesRho();
     const auto weightedAvgRho = usesRhoWeights ? computeAvgRho(rho.get()) : 0.0;
-    const auto eventWeight = eventWeights
-        ? genWeight * eventWeights->weight(weightedAvgRho, **vertexZ, hiBin / 2.0)
+    const auto eventWeight = weights
+        ? genWeight * weights->weight(weightedAvgRho, **vertexZ, hiBin / 2.0)
         : genWeight;
     if (!std::isfinite(eventWeight))
       throw std::runtime_error("Non-finite event weight");
@@ -1642,6 +1675,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       lepton.c_str(),
       correction_label.c_str(),
       requireTrigger ? "_HLT" : "",
+      useCentralityDependentWeights ? "_rhoVzWeightedByCentrality" :
       eventWeights ? eventWeights->suffix().c_str() : "",
       studyJetMatching ? "_jetMatching" : "");
 
@@ -1684,12 +1718,27 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     TParameter<double>("sumTriggerPassedGenWeights", sumTriggerPassedGenWeights).Write();
   }
   TNamed("eventWeight", isData ? "unit" :
+      useCentralityDependentWeights ? "generator weight * rho * vz (by centrality)" :
       eventWeights ? eventWeights->description().c_str() : "generator weight").Write();
   if (eventWeights) {
     TNamed("eventWeightFile", eventWeightFile).Write();
     TNamed("eventWeightSourceHistogram", eventWeights->sourceHistogram().c_str()).Write();
     TNamed("eventWeightSourceDataFile", eventWeights->sourceDataFile().c_str()).Write();
     TNamed("eventWeightSourceMCFile", eventWeights->sourceMCFile().c_str()).Write();
+  } else if (useCentralityDependentWeights) {
+    const auto writeClassWeightMetadata = [](const char* stage, const char* fileName,
+                                            const EventWeights& weights) {
+      const std::string suffix = std::string("_") + stage;
+      TNamed(("eventWeightFile" + suffix).c_str(), fileName).Write();
+      TNamed(("eventWeightSourceHistogram" + suffix).c_str(), weights.sourceHistogram().c_str()).Write();
+      TNamed(("eventWeightSourceDataFile" + suffix).c_str(), weights.sourceDataFile().c_str()).Write();
+      TNamed(("eventWeightSourceMCFile" + suffix).c_str(), weights.sourceMCFile().c_str()).Write();
+      TNamed(("eventWeight" + suffix).c_str(), weights.description().c_str()).Write();
+    };
+    writeClassWeightMetadata("Cen0_30", eventWeightFileCen0_30, *weightsCen0_30);
+    writeClassWeightMetadata("Cen30_80", eventWeightFileCen30_80, *weightsCen30_80);
+    TNamed("eventWeight_Cen80_100", "generator weight").Write();
+    TNamed("eventWeight_Cen0_100", "same event weights as the exclusive centrality intervals").Write();
   }
   output.cd();
 

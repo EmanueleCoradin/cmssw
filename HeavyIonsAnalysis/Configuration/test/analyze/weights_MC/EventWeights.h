@@ -20,7 +20,8 @@ class EventWeights {
 public:
   EventWeights(const char* fileName, const char* collisionType,
                const std::string& leptonChannel, bool correctedElectrons,
-               bool centralityOnly = false) {
+               bool centralityOnly = false,
+               const std::string& expectedCentrality = "Cen0_100") {
     TDirectory::TContext context;
     TFile file(fileName, "READ");
     if (file.IsZombie() || file.TestBit(TFile::kRecovered))
@@ -40,14 +41,17 @@ public:
     auto* correction = file.Get<TParameter<int>>("Metadata/correctedElectrons");
     if (!correction || correction->GetVal() != static_cast<int>(correctedElectrons))
       throw std::runtime_error("Incompatible electron energy correction in weight file");
-    // The current reader applies one weight prescription to all events.
     // Legacy files without this metadata were derived in Cen0_100.
-    if (auto* centrality = file.Get<TNamed>("Metadata/derivationCentrality")) {
-      if (std::string(centrality->GetTitle()) != "Cen0_100")
-        throw std::runtime_error("Centrality-selected weights are for closure studies; "
-                                 "global event reweighting requires Cen0_100 weights");
-    }
+    // Class-dependent weights must explicitly identify their interval.
+    const auto* centrality = file.Get<TNamed>("Metadata/derivationCentrality");
+    const std::string derivedCentrality = centrality ? centrality->GetTitle() : "Cen0_100";
+    if (derivedCentrality != expectedCentrality)
+      throw std::runtime_error(std::string("Wrong derivation centrality in ") + fileName +
+                               ": expected " + expectedCentrality + ", got " + derivedCentrality);
     const auto order = metadata("correctionOrder");
+    if (expectedCentrality != "Cen0_100" &&
+        (centralityOnly || order != "rho then vz from rho-corrected MC"))
+      throw std::runtime_error("Centrality-dependent corrections require rho and vz only");
     const bool skipRho = order == "centrality then vz";
     if (order == "centrality then rho then vz" || skipRho) {
       centrality_ = load(file, "h_weight_centrality");
@@ -71,6 +75,9 @@ public:
     }
 
     sourceHistogram_ = metadata("sourceHistogram");
+    if (expectedCentrality != "Cen0_100" &&
+        sourceHistogram_.compare(0, expectedCentrality.size() + 1, expectedCentrality + "/") != 0)
+      throw std::runtime_error(std::string("Wrong source histogram centrality in ") + fileName);
     sourceDataFile_ = metadata("dataFile");
     sourceMCFile_ = metadata("mcFile");
     // Legacy weight files predate the optional MC trigger selection.

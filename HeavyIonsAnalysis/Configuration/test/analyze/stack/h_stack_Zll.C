@@ -534,7 +534,9 @@ void h_stack_Zll(const char* dataFileName,
 
   const auto label = collisionLabel(dataFile, lumi_pb);
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
+  const bool centralityDependentRhoVz = mcWeight == "generator weight * rho * vz (by centrality)";
   const char* mcLabel =
+      centralityDependentRhoVz ? "DY (#rho, v_{z} by centrality)" :
       mcWeight == "generator weight * centrality" ? "DY (centrality)" :
       mcWeight == "generator weight * centrality * vz" ? "DY (centrality, v_{z})" :
       mcWeight == "generator weight * centrality * rho * vz" ? "DY (centrality, #rho, v_{z})" :
@@ -596,8 +598,10 @@ void h_stack_Zll(const char* dataFileName,
       printMassYields(*h_data, *h_mc, histPath);
 
     const auto pdfPath = exportPDF ? pdfDirectory / (histPath + ".pdf") : std::filesystem::path{};
+    const char* plotMCLabel = centralityDependentRhoVz && histPath.rfind("Cen80_100/", 0) == 0
+        ? "DY" : mcLabel;
     drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath),
-              label, selections, mcLabel, pdfPath);
+              label, selections, plotMCLabel, pdfPath);
     ++nPlots;
   }
 
