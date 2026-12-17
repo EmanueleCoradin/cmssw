@@ -85,7 +85,7 @@ class DYPartitionTest(unittest.TestCase):
             query.assert_not_called()
 
     def test_missing_manifest_with_existing_tasks_stops(self):
-        driver.project_path(0, REQUEST).mkdir()
+        driver.project_path(0, REQUEST).mkdir(parents=True)
         with self.assertRaises(RuntimeError):
             driver.load_or_create_manifest(100, DATASET, REQUEST, MANIFEST)
 
@@ -108,7 +108,7 @@ class DYPartitionTest(unittest.TestCase):
         def submit(command, env):
             part = int(env["DY_MC_PARTITION"])
             events.append(("submit", part))
-            driver.project_path(part, REQUEST).mkdir()
+            driver.project_path(part, REQUEST).mkdir(parents=True)
 
         def wait(project, interval, **kwargs):
             part = int(project.name[-3:])
@@ -147,7 +147,7 @@ class DYPartitionTest(unittest.TestCase):
                 def submit(command, env):
                     part = int(env["DY_MC_PARTITION"])
                     events.append(("submit", part))
-                    driver.project_path(part, REQUEST).mkdir()
+                    driver.project_path(part, REQUEST).mkdir(parents=True)
 
                 def wait(project, interval, **kwargs):
                     part = int(project.name[-3:])
@@ -175,15 +175,15 @@ class DYPartitionTest(unittest.TestCase):
         manifest = {"dataset": DATASET, "files_per_task": 2,
                     "files": self.files[:12]}
         MANIFEST.write_text(json.dumps(manifest))
-        driver.project_path(0, REQUEST).mkdir()
-        driver.project_path(1, REQUEST).mkdir()
+        driver.project_path(0, REQUEST).mkdir(parents=True)
+        driver.project_path(1, REQUEST).mkdir(parents=True)
         events = []
         failed = {"1": (0, None)}
 
         def submit(command, env):
             part = int(env["DY_MC_PARTITION"])
             events.append(("submit", part))
-            driver.project_path(part, REQUEST).mkdir()
+            driver.project_path(part, REQUEST).mkdir(parents=True)
 
         def wait(project, interval, **kwargs):
             part = int(project.name[-3:])
