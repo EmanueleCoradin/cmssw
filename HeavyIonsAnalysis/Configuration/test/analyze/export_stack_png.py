@@ -55,6 +55,47 @@ def merge_range(a, b):
     return min(a[0], b[0]), max(a[1], b[1])
 
 
+def log_y_support(canvas):
+    """Positive bin centers and upper error endpoints for log-y displays."""
+    _, _, _, data, mc, _ = components(canvas)
+    positive = []
+    high = []
+    negative = 0
+    for hist in (data, mc):
+        for value, error in zip(*hist_values(hist)):
+            if not (math.isfinite(value) and math.isfinite(error)):
+                raise ValueError("Non-finite histogram bin content or error")
+            if value > 0:
+                positive.append(value)
+            elif value < 0:
+                negative += 1
+            if value + error > 0:
+                high.append(value + error)
+    if negative:
+        print(f"WARNING: {canvas.GetName()}: {negative} negative bins cannot "
+              "be displayed on a log-y axis", flush=True)
+    return (min(positive) if positive else math.inf,
+            max(high) if high else 0.0)
+
+
+def log_y_limits(support):
+    low, high = support
+    if not math.isfinite(low) or not high > 0:
+        raise RuntimeError("Cannot display a histogram with no positive bins on log-y")
+    ymin = 0.5 * low
+    # Reserve 40% of the logarithmic height for selections and legend.
+    log_min = math.log10(ymin)
+    log_high = math.log10(max(high, 10 * ymin))
+    ymax = 10 ** (log_min + (log_high - log_min) / 0.6)
+    return ymin, ymax
+
+
+def selected_canvas_keys(ROOT, directory, prefix):
+    for path, key in canvas_keys(ROOT, directory):
+        if prefix is None or path.parts[:len(prefix.parts)] == prefix.parts:
+            yield path, key
+
+
 def ratio_limits(extents):
     """Use every visible finite ratio point and uncertainty-band endpoint."""
     if not extents:
@@ -207,7 +248,7 @@ def validate_axes(canvas, pads, xmin, xmax):
                                f"expected [{xmin}, {xmax}], got [{pad.GetUxmin()}, {pad.GetUxmax()}]")
 
 
-def zoom(ROOT, canvas, edges, bounds, padding, path):
+def zoom(ROOT, canvas, edges, bounds, padding, path, log_limits=None):
     upper, lower, stack, data, mc, frame = components(canvas)
     n = data.GetNbinsX()
     first, last = bounds if bounds is not None else (1, n)
@@ -243,8 +284,11 @@ def zoom(ROOT, canvas, edges, bounds, padding, path):
         top = make_pad(ROOT, upper, result)
         bottom = make_pad(ROOT, lower, result)
         keep.extend((top, bottom))
+        if log_limits is not None:
+            top.SetLogy(True)
+        ymin, ymax = log_limits if log_limits is not None else (upper.GetUymin(), upper.GetUymax())
         top_frame = draw_frame(ROOT, top, upper_template, edges, first, last,
-                               upper.GetUymin(), upper.GetUymax(), "zoomUpperFrame")
+                               ymin, ymax, "zoomUpperFrame")
         keep.append(top_frame)
         top_frame.GetXaxis().SetTitle("")
         top_frame.GetXaxis().SetLabelSize(0.0)
@@ -289,11 +333,24 @@ def zoom(ROOT, canvas, edges, bounds, padding, path):
         export(result, path)
         try:
             validate_axes(result, (top, bottom), xmin, xmax)
+            validate_log_y(top, bottom, log_limits)
         except RuntimeError:
             path.unlink()
             raise
     finally:
         result.Close()
+
+
+def validate_log_y(upper, lower, limits):
+    if limits is None:
+        return
+    if not upper.GetLogy() or lower.GetLogy():
+        raise RuntimeError("Expected logarithmic upper pad and linear ratio pad")
+    expected = tuple(math.log10(v) for v in limits)
+    actual = (upper.GetUymin(), upper.GetUymax())
+    if not all(math.isclose(a, b, rel_tol=1e-8, abs_tol=1e-8)
+               for a, b in zip(actual, expected)):
+        raise RuntimeError(f"Log-y range update failed: expected {expected}, got {actual}")
 
 
 def open_stack(ROOT, path):
@@ -312,6 +369,10 @@ def main():
                         help="Optional total absolute-bin-content tail fraction per histogram (default: 0, no occupied-bin trimming)")
     parser.add_argument("--max-canvases", type=int,
                         help="Process at most this many canvases per stack file (smoke test)")
+    parser.add_argument("--path-prefix", type=Path,
+                        help="Export only canvases under this ROOT directory")
+    parser.add_argument("--log-y", nargs="+", default=[], metavar="HIST",
+                        help="Histogram names to display with log-y on the upper pad only")
     args = parser.parse_args()
     if args.max_canvases is not None and args.max_canvases <= 0:
         parser.error("--max-canvases must be positive")
@@ -332,13 +393,14 @@ def main():
     # First pass: obtain a common x window for each histogram path across all
     # three comparisons (even where the MC support changes after weighting).
     ranges = {}
+    log_support = {}
     counts = {}
     for name in STACKS:
         print(f"Inspecting {name}", flush=True)
         f = open_stack(ROOT, run_dir / name)
         count = 0
         try:
-            for path, key in islice(canvas_keys(ROOT, f), args.max_canvases):
+            for path, key in islice(selected_canvas_keys(ROOT, f, args.path_prefix), args.max_canvases):
                 canvas = key.ReadObj()
                 try:
                     edges, bounds = inspect(canvas, args.trim_fraction)
@@ -348,6 +410,10 @@ def main():
                             raise RuntimeError(f"Binning differs between stack files: {path}")
                         bounds = merge_range(old_bounds, bounds)
                     ranges[path] = edges, bounds
+                    if path.name in args.log_y:
+                        lo, hi = log_y_support(canvas)
+                        old_lo, old_hi = log_support.get(path, (math.inf, 0.0))
+                        log_support[path] = min(lo, old_lo), max(hi, old_hi)
                     count += 1
                 finally:
                     canvas.Close()
@@ -358,6 +424,12 @@ def main():
             raise RuntimeError(f"No stack canvases found in {name}")
         counts[name] = count
 
+    missing = set(args.log_y) - {path.name for path in log_support}
+    if missing:
+        parser.error(f"Requested log-y histograms not found: {', '.join(sorted(missing))}")
+    log_ranges = {path: log_y_limits(support)
+                  for path, support in log_support.items()}
+
     destination.mkdir(parents=True, exist_ok=False)
     # Second pass: write the full view first; then adjust only the in-memory
     # canvas and write the zoomed view. The input file is never written.
@@ -366,14 +438,24 @@ def main():
         f = open_stack(ROOT, run_dir / name)
         written = 0
         try:
-            for path, key in islice(canvas_keys(ROOT, f), args.max_canvases):
+            for path, key in islice(selected_canvas_keys(ROOT, f, args.path_prefix), args.max_canvases):
                 canvas = key.ReadObj()
                 try:
                     restore_dy_color(ROOT, canvas)
                     relative = Path(name).stem / path.parent / (path.name + ".png")
-                    export(canvas, destination / "full" / relative)
+                    limits = log_ranges.get(path)
+                    full_path = destination / "full" / relative
+                    if limits is None:
+                        export(canvas, full_path)
+                    else:
+                        # ROOT's THStack painter adds its own log-y margins
+                        # even for explicit bounds. Use the independent frame
+                        # for the full view as well as for the zoomed view.
+                        edges, _ = ranges[path]
+                        zoom(ROOT, canvas, edges, (1, len(edges) - 1), 0,
+                             full_path, log_limits=limits)
                     zoom(ROOT, canvas, *ranges[path], args.padding_bins,
-                         destination / "zoom" / relative)
+                         destination / "zoom" / relative, log_limits=limits)
                     written += 1
                 finally:
                     canvas.Close()
