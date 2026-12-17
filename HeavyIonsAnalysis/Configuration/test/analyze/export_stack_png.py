@@ -7,6 +7,7 @@ and the original stack ROOT files are opened read-only.
 
 import argparse
 from array import array
+from bisect import bisect_left, bisect_right
 from itertools import islice
 import math
 from pathlib import Path
@@ -94,6 +95,14 @@ def selected_canvas_keys(ROOT, directory, prefix):
     for path, key in canvas_keys(ROOT, directory):
         if prefix is None or path.parts[:len(prefix.parts)] == prefix.parts:
             yield path, key
+
+
+def explicit_x_bins(edges, xmin, xmax):
+    """Cover the requested interval with whole original bins, no extra padding."""
+    if not (math.isfinite(xmin) and math.isfinite(xmax)
+            and edges[0] <= xmin < xmax <= edges[-1]):
+        raise ValueError(f"Invalid x interval [{xmin}, {xmax}] for [{edges[0]}, {edges[-1]}]")
+    return bisect_right(edges, xmin), bisect_left(edges, xmax)
 
 
 def ratio_limits(extents):
@@ -373,7 +382,19 @@ def main():
                         help="Export only canvases under this ROOT directory")
     parser.add_argument("--log-y", nargs="+", default=[], metavar="HIST",
                         help="Histogram names to display with log-y on the upper pad only")
+    parser.add_argument("--x-range", nargs=3, action="append", default=[],
+                        metavar=("HIST", "MIN", "MAX"),
+                        help="Override zoom x limits for a histogram name; snap outward to bin edges (repeatable)")
     args = parser.parse_args()
+    x_overrides = {}
+    for hist, xmin, xmax in args.x_range:
+        try:
+            lo, hi = float(xmin), float(xmax)
+            if hist in x_overrides or not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+                raise ValueError
+        except ValueError:
+            parser.error(f"Invalid or duplicate --x-range for {hist}: {xmin} {xmax}")
+        x_overrides[hist] = lo, hi
     if args.max_canvases is not None and args.max_canvases <= 0:
         parser.error("--max-canvases must be positive")
     if args.padding_bins < 0 or not 0 <= args.trim_fraction < 1:
@@ -429,6 +450,18 @@ def main():
         parser.error(f"Requested log-y histograms not found: {', '.join(sorted(missing))}")
     log_ranges = {path: log_y_limits(support)
                   for path, support in log_support.items()}
+    missing = set(x_overrides) - {path.name for path in ranges}
+    if missing:
+        parser.error(f"Requested x-range histograms not found: {', '.join(sorted(missing))}")
+    explicit_bounds = {}
+    for path, (edges, _) in ranges.items():
+        if path.name in x_overrides:
+            try:
+                first, last = explicit_x_bins(edges, *x_overrides[path.name])
+            except ValueError as exc:
+                parser.error(f"{path}: {exc}")
+            explicit_bounds[path] = first, last
+            print(f"Explicit zoom {path}: [{edges[first - 1]}, {edges[last]}]", flush=True)
 
     destination.mkdir(parents=True, exist_ok=False)
     # Second pass: write the full view first; then adjust only the in-memory
@@ -454,7 +487,11 @@ def main():
                         edges, _ = ranges[path]
                         zoom(ROOT, canvas, edges, (1, len(edges) - 1), 0,
                              full_path, log_limits=limits)
-                    zoom(ROOT, canvas, *ranges[path], args.padding_bins,
+                    edges, bounds = ranges[path]
+                    padding = args.padding_bins
+                    if path in explicit_bounds:
+                        bounds, padding = explicit_bounds[path], 0
+                    zoom(ROOT, canvas, edges, bounds, padding,
                          destination / "zoom" / relative, log_limits=limits)
                     written += 1
                 finally:
