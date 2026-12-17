@@ -233,11 +233,11 @@ bool compatibleBinning(const TH1& data, const TH1& mc) {
   return true;
 }
 
-// Comparison-only yield factors at the Z pT selection. Use the same
+// Comparison-only yield factors at the Z mass selection. Use the same
 // absolute normalization convention for both MC inputs. Never fit a separate
 // factor for each histogram or each later selection stage.
 using CentralityYieldFactors = std::map<std::string, double>;
-constexpr const char* yieldMatchAnchor = "Z/PtSelection/h_avg_rho";
+constexpr const char* yieldMatchAnchor = "Z/MassSelection/h_avg_rho";
 
 bool yieldMatchClose(double a, double b, double extraScale = 0.0) {
   return std::isfinite(a) && std::isfinite(b) &&
@@ -582,7 +582,7 @@ void h_stack_Zll(const char* dataFileName,
                  double xsec_pb,
                  double nuclearScaling,
                  const char* outputFileName = "stack_plots.root",
-                 bool exportPDF = true,
+                 bool exportPDF = false,
                  const char* yieldReferenceMCFileName = "") {
   // 6.1. Initialize plotting style and open the analysis files.
   using namespace zllstack;
@@ -591,8 +591,9 @@ void h_stack_Zll(const char* dataFileName,
 
   TFile dataFile(dataFileName, "READ");
   TFile mcFile(mcFileName, "READ");
-  if (dataFile.IsZombie() || mcFile.IsZombie())
-    throw std::runtime_error("Cannot open input files");
+  if (dataFile.IsZombie() || mcFile.IsZombie() ||
+      dataFile.TestBit(TFile::kRecovered) || mcFile.TestBit(TFile::kRecovered))
+    throw std::runtime_error("Cannot open intact input files");
   checkConfiguration(dataFile, mcFile);
 
   // 6.2. Calculate the inclusive MC normalization once per sample.
@@ -782,7 +783,7 @@ void h_stack_Zll(const char* dataFileName,
 // A named profile supplies the same inputs from StackConfig_Zll.h.
 void h_stack_Zll(const char* configuration,
                  const char* outputFileName = nullptr,
-                 bool exportPDF = true,
+                 bool exportPDF = false,
                  const char* yieldReferenceMCFileName = "") {
   using namespace zllstack;
 
@@ -811,3 +812,4 @@ void h_stack_Zll(const char* configuration,
               outputFileName ? outputFileName : config.outputFileName.c_str(),
               exportPDF, yieldReferenceMCFileName);
 }
+

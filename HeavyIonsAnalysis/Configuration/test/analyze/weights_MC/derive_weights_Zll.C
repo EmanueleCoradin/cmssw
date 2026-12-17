@@ -339,7 +339,7 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 
 }  // namespace zllweights
 
-// 4. Derive and store sequential rho and vertex corrections.
+// 4. Explicit single-class derivation (also retains experimental modes).
 //
 // rhoRebin and vzRebin must divide their original axis bin counts; the
 // defaults preserve both axes. Flow bins remain separate and are included
@@ -351,7 +351,7 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // All other support, negative-yield and closure checks remain strict.
 // skipRho derives vz directly after centrality, with no rho correction.
 // It requires centralityRebin > 0.
-// Default to the full Z candidate selection, before any jet requirements.
+// Default to the Z mass selection, before the Z pT or jet requirements.
 // centralityStage selects the derivation sample, not a centrality weight.
 // maskNonPositiveMC is a preliminary rho/vz-only option: mask denominator bins
 // with non-positive signed yield and report unsupported data.
@@ -363,9 +363,9 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // MC before deriving shape-only vz weights.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
-                        const char* outputFileName = "weights_rho_vz.root",
-                        int rhoRebin = 1,
-                        const char* zStage = "PtSelection",
+                        const char* outputFileName,
+                        int rhoRebin,
+                        const char* zStage = "MassSelection",
                         int vzRebin = 1,
                         int centralityRebin = 0,
                         bool allowZeroNetMCRho = false,
@@ -405,8 +405,9 @@ void derive_weights_Zll(const char* dataFileName,
 
   TFile dataFile(dataFileName, "READ");
   TFile mcFile(mcFileName, "READ");
-  if (dataFile.IsZombie() || mcFile.IsZombie())
-    throw std::runtime_error("Cannot open input analysis files");
+  if (dataFile.IsZombie() || mcFile.IsZombie() ||
+      dataFile.TestBit(TFile::kRecovered) || mcFile.TestBit(TFile::kRecovered))
+    throw std::runtime_error("Cannot open intact input analysis files");
 
   const std::string directory = centrality + "/Z/" + stage;
   const std::string histPath = directory + "/h_avg_rho";
@@ -703,4 +704,33 @@ void derive_weights_Zll(const char* dataFileName,
   std::cout << (skipRho ? "Wrote centrality and vz weights to " :
                 cenWeights ? "Wrote centrality, rho and vz weights to " : "Wrote rho and vz weights to ")
             << outputFileName << std::endl;
+}
+
+// 5. Standard PbPb correction: derive both exclusive centrality payloads.
+// Normalize rho against the inclusive MassSelection yields, then derive
+// unit-normalized vz weights using the rho-corrected MC of each class.
+// Use native reference binning; mask non-positive MC bins, retaining the
+// existing yield-preserving rescaling on supported bins. No Ncoll or
+// separate centrality weights, and no payload for 80-100% (unity).
+// The explicit overload above is kept for reproducible exploratory studies.
+void derive_weights_Zll(const char* dataFileName,
+                        const char* mcFileName,
+                        const char* outputPrefix = "weights_rho_vz_MassSelection") {
+  const std::string prefix = outputPrefix ? outputPrefix : "";
+  if (prefix.empty() || std::filesystem::path(prefix).extension() == ".root")
+    throw std::runtime_error("Supply an output prefix (without .root) for the two centrality payloads, "
+                             "or use the explicit overload with rhoRebin for one output file");
+
+  // Reject existing outputs before either derivation starts.
+  for (const auto* centrality : {"Cen0_30", "Cen30_80"}) {
+    const auto path = prefix + "_" + centrality + ".root";
+    if (std::filesystem::exists(path))
+      throw std::runtime_error("Weight output already exists: " + path);
+  }
+  for (const auto* centrality : {"Cen0_30", "Cen30_80"}) {
+    const auto path = prefix + "_" + centrality + ".root";
+    derive_weights_Zll(dataFileName, mcFileName, path.c_str(),
+                       1, "MassSelection", 1, 0, false, false,
+                       centrality, true, 1);
+  }
 }
