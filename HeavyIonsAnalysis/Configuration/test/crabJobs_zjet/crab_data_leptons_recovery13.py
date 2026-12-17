@@ -1,6 +1,7 @@
 import os
 from CRABClient.UserUtilities import config
 config = config()
+config.General.workArea = 'tasks'
 
 # Submit one partition per task; the sequential driver staggers Prime0-31.
 prime = int(os.environ.get('HI_PHYSICS_RAW_PRIME', '0'))
