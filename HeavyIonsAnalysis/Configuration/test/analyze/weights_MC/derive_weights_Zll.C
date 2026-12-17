@@ -92,14 +92,14 @@ std::unique_ptr<TH1D> cloneHistogram(const TH1D& source, const char* name) {
 // Scale treats the histogram integral as fixed, although it is estimated
 // from the same bins. Assess the full covariance and its propagation to
 // the final observables if the statistical uncertainty of the weights matters.
-double normalize(TH1D& h) {
+double normalize(TH1D& h, bool allowNegativeBins = false) {
   if (h.GetSumw2N() == 0)
     throw std::runtime_error("Missing Sumw2 in " + std::string(h.GetName()));
 
   for (int i = 0; i <= h.GetNbinsX() + 1; ++i) {
     const double n = h.GetBinContent(i);
     const double error = h.GetBinError(i);
-    if (!std::isfinite(n) || !std::isfinite(error) || n < 0.0)
+    if (!std::isfinite(n) || !std::isfinite(error) || (!allowNegativeBins && n < 0.0))
       throw std::runtime_error(std::string(h.GetName()) +
                                ": invalid or negative yield in bin " + std::to_string(i) +
                                " (yield=" + std::to_string(n) +
@@ -119,9 +119,11 @@ double normalize(TH1D& h) {
 // empty-bin policy. The input histograms are normalized in place.
 std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
                                        const char* name, const char* variable,
-                                        bool allowZeroNetMC = false) {
+                                        bool allowZeroNetMC = false,
+                                        bool maskNonPositiveMC = false,
+                                        double* unsupportedDataFractionOut = nullptr) {
   checkBinning(data, mc);
-  for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
+  for (int i = 0; !maskNonPositiveMC && i <= mc.GetNbinsX() + 1; ++i) {
     // Opt-in diagnostic fallback for cancelled signed MC yields with zero data.
     // Never hide a lack of MC support for nonzero data.
     if (mc.GetBinContent(i) == 0.0 &&
@@ -136,18 +138,44 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
   }
 
   const double dataIntegral = normalize(data);
-  const double mcIntegral = normalize(mc);
+  // Retain the original signed MC integral. Only mask the denominator used
+  // for the ratio, not the MC histogram used for normalization and closure.
+  const double mcIntegral = normalize(mc, maskNonPositiveMC);
+  std::unique_ptr<TH1D> maskedMC;
+  if (maskNonPositiveMC) {
+    maskedMC = cloneHistogram(mc, "h_mc_masked_denominator");
+    for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
+      if (mc.GetBinContent(i) <= 0.0) {
+        maskedMC->SetBinContent(i, 0.0);
+        maskedMC->SetBinError(i, 0.0);
+      }
+    }
+  }
   auto weights = cloneHistogram(data, name);
-  if (!weights->Divide(&mc))
+  if (!weights->Divide(maskedMC ? maskedMC.get() : &mc))
     throw std::runtime_error(std::string("Cannot divide ") + variable + " histograms");
   weights->GetYaxis()->SetTitle("Data/MC (unit-normalized)");
 
   int emptyBins = 0, zeroWeights = 0, zeroNetMCBins = 0;
+  int maskedBins = 0, negativeMCBins = 0;
+  double unsupportedDataFraction = 0.0;
   double correctedFraction = 0.0;
   for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
     const double d = data.GetBinContent(i);
     const double m = mc.GetBinContent(i);
-    if (m > 0.0) {
+    if (maskNonPositiveMC && m <= 0.0) {
+      // ROOT Divide assigns zero to the masked denominator bins.
+      ++maskedBins;
+      if (m < 0.0) ++negativeMCBins;
+      else if (mc.GetBinError(i) != 0.0) ++zeroNetMCBins;
+      else if (d == 0.0) ++emptyBins;
+      unsupportedDataFraction += d;
+      if (d != 0.0 || m != 0.0 || mc.GetBinError(i) != 0.0)
+        std::cerr << "WARNING: non-positive MC " << variable << " bin " << i
+                  << " assigned zero weight (data=" << d * dataIntegral
+                  << ", MC=" << m * mcIntegral
+                  << ", MC error=" << mc.GetBinError(i) * mcIntegral << ")" << std::endl;
+    } else if (m > 0.0) {
       if (d == 0.0) {
         ++zeroWeights;
         std::cerr << "WARNING: zero data yield in populated MC " << variable
@@ -173,14 +201,36 @@ std::unique_ptr<TH1D> deriveShapeWeights(TH1D& data, TH1D& mc,
     correctedFraction += m * w;
   }
 
-  if (std::abs(correctedFraction - 1.0) > 1e-10)
+  if (maskNonPositiveMC) {
+    if (!std::isfinite(correctedFraction) || correctedFraction <= 0.0)
+      throw std::runtime_error(std::string("No supported data yield for ") + variable);
+    // Renormalize to the original signed MC yield, rather than losing the
+    // fraction of data in unsupported bins. This does not restore that shape.
+    const double scale = 1.0 / correctedFraction;
+    weights->Scale(scale);
+    weights->GetYaxis()->SetTitle("Data/MC (supported data, yield-preserving)");
+    correctedFraction = 0.0;
+    for (int i = 0; i <= mc.GetNbinsX() + 1; ++i) {
+      const double w = weights->GetBinContent(i);
+      if (!std::isfinite(w) || !std::isfinite(weights->GetBinError(i)))
+        throw std::runtime_error(std::string("Non-finite rescaled ") + variable + " weight");
+      correctedFraction += mc.GetBinContent(i) * w;
+    }
+    std::cout << "Masked non-positive MC bins (" << variable << "): " << maskedBins
+              << " (negative: " << negativeMCBins << ")\n"
+              << "Data fraction without positive MC support: " << unsupportedDataFraction
+              << "\nWeight normalization factor: " << scale << std::endl;
+  }
+  if (unsupportedDataFractionOut) *unsupportedDataFractionOut = unsupportedDataFraction;
+  if (!std::isfinite(correctedFraction) || std::abs(correctedFraction - 1.0) > 1e-10)
     throw std::runtime_error(std::string(variable) +
                              " weights do not preserve the inclusive MC yield");
   std::cout << "Shape correction: " << variable << "\n"
             << "Data integral: " << dataIntegral << "\n"
             << "MC sum of selected weights: " << mcIntegral << "\n"
             << "Corrected MC sum: " << mcIntegral * correctedFraction << "\n"
-            << "Empty bins (unity placeholder): " << emptyBins << "\n"
+            << (maskNonPositiveMC ? "Empty bins (zero weight): " : "Empty bins (unity placeholder): ")
+            << emptyBins << "\n"
             << "Zero-data bins (zero weight; review statistics): " << zeroWeights << "\n"
             << "Zero-net MC bins (zero weight; opt-in fallback): " << zeroNetMCBins << std::endl;
   return weights;
@@ -304,6 +354,8 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // Default to the full Z candidate selection, before any jet requirements.
 // centralityStage selects the derivation sample, not a centrality weight.
 // Noninclusive derivations are for closure studies until event-level support exists.
+// maskNonPositiveMC is a preliminary rho/vz-only option: mask denominator bins
+// with non-positive signed yield, report unsupported data and preserve MC yield.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho_vz.root",
@@ -313,7 +365,8 @@ void derive_weights_Zll(const char* dataFileName,
                         int centralityRebin = 0,
                         bool allowZeroNetMCRho = false,
                         bool skipRho = false,
-                        const char* centralityStage = "Cen0_100") {
+                        const char* centralityStage = "Cen0_100",
+                        bool maskNonPositiveMC = false) {
   using namespace zllweights;
 
   if (skipRho && centralityRebin <= 0)
@@ -396,6 +449,7 @@ void derive_weights_Zll(const char* dataFileName,
   auto& rhoInputJoint = cenCorrectedJoint ? *cenCorrectedJoint : mcJoint;
   std::unique_ptr<TH1D> data, mc, weights;
   std::unique_ptr<TH3D> correctedJoint;
+  double rhoUnsupportedDataFraction = 0.0, vzUnsupportedDataFraction = 0.0;
   if (!skipRho) {
     data = cloneHistogram(dataSource, "h_rho_data");
     mc = cloneHistogram(mcSource, "h_rho_mc");
@@ -408,7 +462,8 @@ void derive_weights_Zll(const char* dataFileName,
       data->Rebin(rhoRebin);
       mc->Rebin(rhoRebin);
     }
-    weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho);
+    weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho,
+                                 maskNonPositiveMC, &rhoUnsupportedDataFraction);
     correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
         cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
   }
@@ -431,7 +486,8 @@ void derive_weights_Zll(const char* dataFileName,
   }
   std::cout << "Vertex derivation bins: " << vzData->GetNbinsX()
             << " (rebin factor " << vzRebin << ")" << std::endl;
-  auto vzWeights = deriveShapeWeights(*vzData, *vzMC, "h_weight_vz", "vz");
+  auto vzWeights = deriveShapeWeights(*vzData, *vzMC, "h_weight_vz", "vz", false,
+                                    maskNonPositiveMC, &vzUnsupportedDataFraction);
   auto finalJoint = reweightJoint(vzInputJoint, *vzWeights, WeightAxis::Vertex,
       skipRho ? "h3_mc_centrality_vz_corrected" :
       cenWeights ? "h3_mc_centrality_rho_vz_corrected" : "h3_mc_rho_vz_corrected");
@@ -523,11 +579,19 @@ void derive_weights_Zll(const char* dataFileName,
   const auto* dataTrigger = dataFile.Get<TNamed>("Metadata/dataTriggerPath");
   TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
-  TNamed("emptyBinPolicy", !skipRho && allowZeroNetMCRho ?
+  TNamed("emptyBinPolicy", maskNonPositiveMC ?
+       "rho/vz: zero weight for non-positive signed MC bins; rescale to preserve original signed MC yield" :
+       !skipRho && allowZeroNetMCRho ?
       "unity for empty data and MC; zero data with MC support or zero-net rho MC gives zero" :
       "unity only for empty data and MC; zero data with MC support gives zero").Write();
   TParameter<int>("skipRho", skipRho).Write();
   TParameter<int>("allowZeroNetMCRho", !skipRho && allowZeroNetMCRho).Write();
+  TParameter<int>("maskNonPositiveMC", maskNonPositiveMC).Write();
+  if (maskNonPositiveMC) {
+    if (!skipRho)
+      TParameter<double>("rhoUnsupportedDataFraction", rhoUnsupportedDataFraction).Write();
+    TParameter<double>("vzUnsupportedDataFraction", vzUnsupportedDataFraction).Write();
+  }
   TParameter<int>("rhoRebin", skipRho ? 0 : rhoRebin).Write();
   TParameter<int>("vzRebin", vzRebin).Write();
   TParameter<double>("dataIntegral", dataIntegral).Write();
