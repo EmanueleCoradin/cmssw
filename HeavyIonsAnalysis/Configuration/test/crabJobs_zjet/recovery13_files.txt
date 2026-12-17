@@ -1,0 +1,3 @@
+31062 /eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime13/PbPb23_DATA_HIPhysicsRawPrime13_v2_32parts_retry1_recovery/261207_155013/0000/HiForestMiniAOD_1.root
+31062 /eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime13/PbPb23_DATA_HIPhysicsRawPrime13_v2_32parts_retry1_recovery/261207_155013/0000/HiForestMiniAOD_2.root
+965792 /eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime13/PbPb23_DATA_HIPhysicsRawPrime13_v2_32parts_retry1_recovery/261207_155013/0000/HiForestMiniAOD_3.root

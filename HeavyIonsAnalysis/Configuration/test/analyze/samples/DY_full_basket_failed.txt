@@ -1,0 +1,1 @@
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/DYto2L-2Jets_MLL-50_TuneCP5_5p36TeV_amcatnloFXFX-pythia8/PbPb23_MC_DYto2L2Jets_v2_full_part007/261210_043027/0000/HiForestMiniAOD_63.root
