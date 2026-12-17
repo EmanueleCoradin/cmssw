@@ -4,10 +4,11 @@ from pathlib import Path
 
 from CRABClient.UserUtilities import config
 config = config()
+config.General.workArea = 'tasks'
 
 # Require a partition; never submit the whole dataset as one task by accident.
 if 'DY_MC_MANIFEST' not in os.environ or 'DY_MC_PARTITION' not in os.environ:
-    raise RuntimeError('Use submit_mc_dy_sequential.py to submit this campaign')
+    raise RuntimeError('Use submit_mc_sequential.py --sample to submit this campaign')
 manifest = json.loads(Path(os.environ['DY_MC_MANIFEST']).read_text())
 part = int(os.environ['DY_MC_PARTITION'])
 config.General.requestName = 'PbPb23_MC_DYto2L2Jets_v2_full_part{:03d}'.format(part)
