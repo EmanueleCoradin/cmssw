@@ -218,13 +218,13 @@ struct ZHistograms {
     if (!hasPbPbDiagnostics)
       return;
 
-    // Keep the existing rho and centrality binning. Use identical axes
-    // in the marginal and joint histograms for exact binned reweighting.
+    // Match the pinned Trieste Zmm rho and vz axes in every marginal
+    // and joint histogram. Retain the existing centrality binning.
     constexpr int nRhoBins = 50;
     constexpr double rhoMin = 0.0, rhoMax = 400.0;
     constexpr int nCentralityBins = 200;
     constexpr double centralityMin = 0.0, centralityMax = 100.0;
-    constexpr int nVzBins = 60;
+    constexpr int nVzBins = 30;
     constexpr double vzMin = -20.0, vzMax = 20.0;
 
     h_avg_rho.SetDirectory(nullptr);
