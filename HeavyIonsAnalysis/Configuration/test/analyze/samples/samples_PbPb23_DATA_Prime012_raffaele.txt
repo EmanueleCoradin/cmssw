@@ -1,0 +1,11 @@
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime0/CRAB3_Analysis_test24_ZMM_Prime0/260212_144356/0000.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime0/CRAB3_Analysis_test24_ZMM_Prime0/260212_144356/0001.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime0/CRAB3_Analysis_test24_ZMM_Prime0/260212_144356/0002.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime0/CRAB3_Analysis_test24_ZMM_Prime0/260212_144356/0003.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime1/CRAB3_Analysis_test24_ZMM_Prime1/260212_205023/0000.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime1/CRAB3_Analysis_test24_ZMM_Prime1/260212_205023/0002.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime1/CRAB3_Analysis_test24_ZMM_Prime1/260212_205023/0003.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime2/CRAB3_Analysis_test24_ZMM_Prime2/260213_000408/0000.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime2/CRAB3_Analysis_test24_ZMM_Prime2/260213_000408/0001.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime2/CRAB3_Analysis_test24_ZMM_Prime2/260213_000408/0002.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/rdelliga/HIPhysicsRawPrime2/CRAB3_Analysis_test24_ZMM_Prime2/260213_000408/0003.root

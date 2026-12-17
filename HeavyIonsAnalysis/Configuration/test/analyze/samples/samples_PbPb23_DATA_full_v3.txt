@@ -1,0 +1,5 @@
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime/PbPb23_DATA_full_v3_HLT_schema0.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime/PbPb23_DATA_full_v3_HLT_schema1.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime/PbPb23_DATA_full_v3_HLT_schema2.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime/PbPb23_DATA_full_v3_HLT_schema3.root
+root://eosinfnts.ts.infn.it:1094//eos/infnts/cms/store/user/ecoradin/ZJet/HIPhysicsRawPrime/PbPb23_DATA_full_v3_HLT_schema4.root
