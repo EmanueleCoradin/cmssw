@@ -1,5 +1,6 @@
 from CRABClient.UserUtilities import config
 config = config()
+config.General.workArea = 'tasks'
 
 config.General.requestName = 'PbPb23_MC_ZZto4L_v2_full'
 
