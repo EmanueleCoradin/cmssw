@@ -355,9 +355,12 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // centralityStage selects the derivation sample, not a centrality weight.
 // maskNonPositiveMC is a preliminary rho/vz-only option: mask denominator bins
 // with non-positive signed yield and report unsupported data.
-// inclusiveRhoNormalization reproduces the reference data-driven rho prescription:
-// (selected-class data / inclusive data yield) / (inclusive MC / inclusive MC yield).
-// Apply this rho weight to the selected-class MC before deriving shape-only vz weights.
+// inclusiveRhoNormalizationMode: -1 (default) uses inclusive normalization for
+// centrality-selected rho/vz-only corrections; 0 forces the legacy selected-class
+// normalization; 1 explicitly requests inclusive normalization.
+// The reference prescription is (selected-class data / inclusive data yield) /
+// (inclusive MC / inclusive MC yield). Apply this rho weight to the selected-class
+// MC before deriving shape-only vz weights.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho_vz.root",
@@ -369,7 +372,7 @@ void derive_weights_Zll(const char* dataFileName,
                         bool skipRho = false,
                         const char* centralityStage = "Cen0_100",
                         bool maskNonPositiveMC = false,
-                        bool inclusiveRhoNormalization = false) {
+                        int inclusiveRhoNormalizationMode = -1) {
   using namespace zllweights;
 
   if (skipRho && centralityRebin <= 0)
@@ -382,7 +385,13 @@ void derive_weights_Zll(const char* dataFileName,
   if (centrality != "Cen0_100" && centrality != "Cen0_30" &&
       centrality != "Cen30_80" && centrality != "Cen80_100")
     throw std::runtime_error("Unknown centrality stage: " + centrality);
-  if (inclusiveRhoNormalization && (centrality == "Cen0_100" || centralityRebin != 0 || skipRho))
+  if (inclusiveRhoNormalizationMode < -1 || inclusiveRhoNormalizationMode > 1)
+    throw std::runtime_error("Inclusive rho normalization mode must be -1 (auto), 0 (off) or 1 (on)");
+  const bool supportsInclusiveRhoNormalization =
+      centrality != "Cen0_100" && centralityRebin == 0 && !skipRho;
+  const bool inclusiveRhoNormalization = inclusiveRhoNormalizationMode == -1
+      ? supportsInclusiveRhoNormalization : inclusiveRhoNormalizationMode == 1;
+  if (inclusiveRhoNormalization && !supportsInclusiveRhoNormalization)
     throw std::runtime_error("Inclusive rho normalization requires a selected centrality class "
                              "and no explicit centrality correction");
 
