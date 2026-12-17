@@ -442,11 +442,13 @@ void drawStack(TH1* h_data,
   if (canvas.Write() <= 0)
     throw std::runtime_error("Cannot write canvas: " + std::string(canvas.GetName()));
 
-  std::filesystem::create_directories(pdfPath.parent_path());
-  canvas.Print(pdfPath.string().c_str(), "pdf");
-  if (!std::filesystem::is_regular_file(pdfPath) ||
-      std::filesystem::file_size(pdfPath) == 0)
-    throw std::runtime_error("Cannot export canvas: " + pdfPath.string());
+  if (!pdfPath.empty()) {
+    std::filesystem::create_directories(pdfPath.parent_path());
+    canvas.Print(pdfPath.string().c_str(), "pdf");
+    if (!std::filesystem::is_regular_file(pdfPath) ||
+        std::filesystem::file_size(pdfPath) == 0)
+      throw std::runtime_error("Cannot export canvas: " + pdfPath.string());
+  }
 }
 
 }  // namespace zllstack
@@ -460,7 +462,8 @@ void h_stack_Zll(const char* dataFileName,
                  double lumi_pb,
                  double xsec_pb,
                  double nuclearScaling,
-                 const char* outputFileName = "stack_plots.root") {
+                 const char* outputFileName = "stack_plots.root",
+                 bool exportPDF = true) {
   // 6.1. Initialize plotting style and open the analysis files.
   using namespace zllstack;
   setTDRStyle();
@@ -521,10 +524,13 @@ void h_stack_Zll(const char* dataFileName,
 
   // Keep the PDF tree next to the ROOT output, with a separate name for
   // each comparison. Mirror the full ROOT histogram paths below it.
-  const std::filesystem::path rootPath(outputFileName);
-  const auto pdfDirectory = rootPath.parent_path() / (rootPath.stem().string() + "_pdf");
-  std::filesystem::create_directories(pdfDirectory);
-  std::cout << "PDF output directory: " << pdfDirectory.string() << std::endl;
+  std::filesystem::path pdfDirectory;
+  if (exportPDF) {
+    const std::filesystem::path rootPath(outputFileName);
+    pdfDirectory = rootPath.parent_path() / (rootPath.stem().string() + "_pdf");
+    std::filesystem::create_directories(pdfDirectory);
+    std::cout << "PDF output directory: " << pdfDirectory.string() << std::endl;
+  }
 
   const auto label = collisionLabel(dataFile, lumi_pb);
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
@@ -589,7 +595,7 @@ void h_stack_Zll(const char* dataFileName,
     if (std::string(h_data->GetName()) == "h_mass_os")
       printMassYields(*h_data, *h_mc, histPath);
 
-    const auto pdfPath = pdfDirectory / (histPath + ".pdf");
+    const auto pdfPath = exportPDF ? pdfDirectory / (histPath + ".pdf") : std::filesystem::path{};
     drawStack(h_data, h_mc, getOutputDirectory(&outputFile, histPath),
               label, selections, mcLabel, pdfPath);
     ++nPlots;
@@ -598,8 +604,9 @@ void h_stack_Zll(const char* dataFileName,
   // 6.5. Close the output file and report the plotting summary.
   outputFile.Close();
   std::cout << "Produced " << nPlots << " / " << histPaths.size()
-            << " canvases in " << outputFileName << "\n"
-            << "Exported " << nPlots << " PDFs in " << pdfDirectory.string() << std::endl;
+            << " canvases in " << outputFileName << std::endl;
+  if (exportPDF)
+    std::cout << "Exported " << nPlots << " PDFs in " << pdfDirectory.string() << std::endl;
 }
 
 // ============================================================
@@ -609,7 +616,8 @@ void h_stack_Zll(const char* dataFileName,
 // Keep the explicit-argument interface above for ad hoc comparisons.
 // A named profile supplies the same inputs from StackConfig_Zll.h.
 void h_stack_Zll(const char* configuration,
-                 const char* outputFileName = nullptr) {
+                 const char* outputFileName = nullptr,
+                 bool exportPDF = true) {
   using namespace zllstack;
 
   const auto it = stackConfigurations.find(configuration);
@@ -634,5 +642,6 @@ void h_stack_Zll(const char* configuration,
               config.lumi_pb,
               sample.xsec_pb,
               config.nuclearScaling,
-              outputFileName ? outputFileName : config.outputFileName.c_str());
+              outputFileName ? outputFileName : config.outputFileName.c_str(),
+              exportPDF);
 }
