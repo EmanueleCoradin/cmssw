@@ -40,6 +40,16 @@ class DYPartitionTest(unittest.TestCase):
                           return_value="\n".join(reversed(self.files))):
             return driver.load_or_create_manifest(100, DATASET, REQUEST, MANIFEST)
 
+    def test_legacy_task_and_duplicate_detection(self):
+        target = driver.project_path(0, REQUEST)
+        self.assertEqual(target.parent, Path("tasks"))
+        legacy = Path(target.name)
+        legacy.mkdir()
+        self.assertEqual(driver.project_path(0, REQUEST), legacy)
+        target.mkdir(parents=True)
+        with self.assertRaises(RuntimeError):
+            driver.project_path(0, REQUEST)
+
     def test_campaign_parameters(self):
         for sample in ("DY", "DYto2Tau", "TT", "singleT", "singleTbar",
                        "WminusToEminusNu", "WminusToMuminusNu",
@@ -71,6 +81,7 @@ class DYPartitionTest(unittest.TestCase):
                 self.assertEqual(cfg.General.requestName,
                                  "PbPb23_MC_DYto2L2Jets_v2_full_part{:03d}".format(part))
                 self.assertEqual(cfg.Data.outputDatasetTag, cfg.General.requestName)
+                self.assertEqual(cfg.General.workArea, 'tasks')
                 self.assertEqual(cfg.Data.unitsPerJob, 1)
                 self.assertEqual(cfg.Data.totalUnits, -1)
                 seen.extend(cfg.Data.userInputFiles)
@@ -85,7 +96,7 @@ class DYPartitionTest(unittest.TestCase):
             query.assert_not_called()
 
     def test_missing_manifest_with_existing_tasks_stops(self):
-        driver.project_path(0, REQUEST).mkdir()
+        driver.project_path(0, REQUEST).mkdir(parents=True)
         with self.assertRaises(RuntimeError):
             driver.load_or_create_manifest(100, DATASET, REQUEST, MANIFEST)
 
@@ -108,7 +119,7 @@ class DYPartitionTest(unittest.TestCase):
         def submit(command, env):
             part = int(env["DY_MC_PARTITION"])
             events.append(("submit", part))
-            driver.project_path(part, REQUEST).mkdir()
+            driver.project_path(part, REQUEST).mkdir(parents=True)
 
         def wait(project, interval, **kwargs):
             part = int(project.name[-3:])
@@ -147,7 +158,7 @@ class DYPartitionTest(unittest.TestCase):
                 def submit(command, env):
                     part = int(env["DY_MC_PARTITION"])
                     events.append(("submit", part))
-                    driver.project_path(part, REQUEST).mkdir()
+                    driver.project_path(part, REQUEST).mkdir(parents=True)
 
                 def wait(project, interval, **kwargs):
                     part = int(project.name[-3:])
@@ -175,15 +186,15 @@ class DYPartitionTest(unittest.TestCase):
         manifest = {"dataset": DATASET, "files_per_task": 2,
                     "files": self.files[:12]}
         MANIFEST.write_text(json.dumps(manifest))
-        driver.project_path(0, REQUEST).mkdir()
-        driver.project_path(1, REQUEST).mkdir()
+        driver.project_path(0, REQUEST).mkdir(parents=True)
+        driver.project_path(1, REQUEST).mkdir(parents=True)
         events = []
         failed = {"1": (0, None)}
 
         def submit(command, env):
             part = int(env["DY_MC_PARTITION"])
             events.append(("submit", part))
-            driver.project_path(part, REQUEST).mkdir()
+            driver.project_path(part, REQUEST).mkdir(parents=True)
 
         def wait(project, interval, **kwargs):
             part = int(project.name[-3:])

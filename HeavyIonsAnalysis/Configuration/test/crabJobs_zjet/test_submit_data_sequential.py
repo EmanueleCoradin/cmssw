@@ -107,7 +107,7 @@ class SchedulerTest(unittest.TestCase):
             original = os.getcwd()
             try:
                 for prime in (0, 1):
-                    (Path(tmp) / driver.project_path(prime)).mkdir()
+                    (Path(tmp) / driver.project_path(prime)).mkdir(parents=True)
                 with patch.object(driver, "__file__", str(Path(tmp) / "driver.py")):
                     with patch.object(sys, "argv", ["driver", "--last-prime", "1"]):
                         with patch.object(driver, "wait_for_completion",

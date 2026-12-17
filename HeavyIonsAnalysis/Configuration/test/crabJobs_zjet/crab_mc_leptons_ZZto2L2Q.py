@@ -4,6 +4,7 @@ from pathlib import Path
 
 from CRABClient.UserUtilities import config
 config = config()
+config.General.workArea = 'tasks'
 
 config.General.requestName = 'PbPb23_MC_ZZto2L2Q_v2_full'
 

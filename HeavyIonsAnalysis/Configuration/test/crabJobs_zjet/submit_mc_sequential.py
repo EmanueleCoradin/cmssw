@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 
 from CRABAPI.RawCommand import crabCommand
-from submit_data_sequential import wait_for_completion
+from submit_data_sequential import task_path, wait_for_completion
 
 
 # Sample: (primary dataset, processing version, request sample, config file)
@@ -44,7 +44,7 @@ DEFAULT_FILES_PER_TASK = 100
 
 
 def project_path(part, request):
-    return Path("crab_{}_part{:03d}".format(request, part))
+    return task_path("crab_{}_part{:03d}".format(request, part))
 
 
 def validate_manifest(manifest, dataset):
@@ -66,7 +66,8 @@ def load_or_create_manifest(files_per_task, dataset, request, manifest_path):
             raise RuntimeError("Cannot change partition size for an existing campaign")
         return manifest
 
-    if list(Path(".").glob("crab_{}_part*".format(request))):
+    if any(any(root.glob("crab_{}_part*".format(request)))
+           for root in (Path("."), Path("tasks"))):
         raise RuntimeError("Existing partition tasks but no manifest; restore the original manifest")
 
     output = subprocess.check_output(
@@ -128,9 +129,10 @@ def main():
 
     dataset, request, manifest_path, lock_path, env_prefix, config = campaign_parameters(args.sample)
     os.chdir(str(Path(__file__).resolve().parent))
+    Path("tasks").mkdir(exist_ok=True)
     with open(lock_path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if Path("crab_" + request).exists():
+        if task_path("crab_" + request).exists():
             raise RuntimeError("Unpartitioned full-production task already exists; investigate overlap")
         manifest = load_or_create_manifest(args.files_per_task, dataset, request, manifest_path)
         sizes = partition_sizes(manifest)

@@ -13,8 +13,17 @@ from contextlib import ExitStack
 from CRABAPI.RawCommand import crabCommand
 
 
+def task_path(name):
+    """Recognize legacy tasks during migration; never silently choose duplicates."""
+    legacy = Path(name)
+    target = Path("tasks") / name
+    if legacy.exists() and target.exists():
+        raise RuntimeError("Duplicate CRAB project: {}".format(name))
+    return legacy if legacy.exists() else target
+
+
 def project_path(prime):
-    return Path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v3_HLT_HIEle20Gsf_32parts".format(prime))
+    return task_path("crab_PbPb23_DATA_HIPhysicsRawPrime{}_v3_HLT_HIEle20Gsf_32parts".format(prime))
 
 
 def job_snapshot(result):
@@ -150,6 +159,7 @@ def main():
         parser.error("--transfer-tail-percent must be between 0 and 100")
 
     os.chdir(str(Path(__file__).resolve().parent))
+    Path("tasks").mkdir(exist_ok=True)
     with ExitStack() as locks:
         for prime in range(args.first_prime, args.last_prime + 1):
             lock = locks.enter_context(
