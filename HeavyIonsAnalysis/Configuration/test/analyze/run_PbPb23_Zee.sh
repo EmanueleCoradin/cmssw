@@ -4,9 +4,9 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash run_PbPb23_Zee.sh DATA_LIST [DY_LIST]
+Usage: bash run_PbPb23_Zee.sh [DATA_LIST [DY_LIST]]
 
-DATA_LIST: manifest of the full v3 HLT data (e.g. the five schema-merged files).
+DATA_LIST: full v3 HLT data manifest (default: samples/samples_PbPb23_DATA_full_v3.txt).
 DY_LIST:   basket-validated MC manifest (default: samples/DY_full_basket_validated.txt).
 
 Environment overrides:
@@ -24,10 +24,10 @@ The rho/vz weights and comparison-only yield matching use MassSelection.
 HELP
 }
 if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then usage; exit 0; fi
-if (( $# < 1 || $# > 2 )); then usage >&2; exit 2; fi
+if (( $# > 2 )); then usage >&2; exit 2; fi
 
-data_list=$(realpath -e -- "$1")
 analysis_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+data_list=$(realpath -e -- "${1:-$analysis_dir/samples/samples_PbPb23_DATA_full_v3.txt}")
 dy_list=$(realpath -e -- "${2:-$analysis_dir/samples/DY_full_basket_validated.txt}")
 cd -- "$analysis_dir"
 
