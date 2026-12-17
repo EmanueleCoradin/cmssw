@@ -20,3 +20,7 @@ __pycache__/
 
 # Local luminosity validation directories
 /data_lumi_validation.*/
+
+# Organized local task and log directories
+/tasks/
+/logs/
