@@ -79,8 +79,8 @@ struct NormalizationInfo {
     h_gen_weight.SetDirectory(nullptr);
     h_gen_weight.SetName("h_gen_weight");
     h_gen_weight.SetTitle(";Generator weight;Events");
-    h_gen_weight.SetBins(400, -2.0, 2.0);
-    h_gen_weight.SetCanExtend(TH1::kXaxis);
+    // Use fixed, identical bin edges so independently processed shards can be merged.
+    h_gen_weight.SetBins(20000, -10000.0, 10000.0);
   }
 
   void fill(double weight) {
