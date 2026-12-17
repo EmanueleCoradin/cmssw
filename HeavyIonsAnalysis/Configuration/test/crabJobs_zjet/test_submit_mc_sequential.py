@@ -40,6 +40,16 @@ class DYPartitionTest(unittest.TestCase):
                           return_value="\n".join(reversed(self.files))):
             return driver.load_or_create_manifest(100, DATASET, REQUEST, MANIFEST)
 
+    def test_legacy_task_and_duplicate_detection(self):
+        target = driver.project_path(0, REQUEST)
+        self.assertEqual(target.parent, Path("tasks"))
+        legacy = Path(target.name)
+        legacy.mkdir()
+        self.assertEqual(driver.project_path(0, REQUEST), legacy)
+        target.mkdir(parents=True)
+        with self.assertRaises(RuntimeError):
+            driver.project_path(0, REQUEST)
+
     def test_campaign_parameters(self):
         for sample in ("DY", "DYto2Tau", "TT", "singleT", "singleTbar",
                        "WminusToEminusNu", "WminusToMuminusNu",
@@ -71,6 +81,7 @@ class DYPartitionTest(unittest.TestCase):
                 self.assertEqual(cfg.General.requestName,
                                  "PbPb23_MC_DYto2L2Jets_v2_full_part{:03d}".format(part))
                 self.assertEqual(cfg.Data.outputDatasetTag, cfg.General.requestName)
+                self.assertEqual(cfg.General.workArea, 'tasks')
                 self.assertEqual(cfg.Data.unitsPerJob, 1)
                 self.assertEqual(cfg.Data.totalUnits, -1)
                 seen.extend(cfg.Data.userInputFiles)
