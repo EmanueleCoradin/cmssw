@@ -636,11 +636,17 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
         weightsCen0_30->sourceMCFile() != weightsCen30_80->sourceMCFile() ||
         hist0.substr(hist0.find('/')) != hist1.substr(hist1.find('/')))
       throw std::runtime_error("Centrality-dependent weights must use the same source samples and selection");
+    if (weightsCen0_30->rhoNormalization() != weightsCen30_80->rhoNormalization())
+      throw std::runtime_error("Centrality-dependent weights must use the same rho normalization");
     std::cout << "Centrality-dependent rho/vz corrections: 0-30%, 30-80%; "
-              << "unity correction in 80-100%" << std::endl;
+              << "unity correction in 80-100%\n"
+              << "Rho normalization: " << weightsCen0_30->rhoNormalization() << std::endl;
   } else if (hasGlobalWeights) {
     eventWeights = loadEventWeights(eventWeightFile, "Cen0_100");
   }
+
+  const bool useInclusiveRhoNormalization = useCentralityDependentWeights &&
+      weightsCen0_30->rhoNormalization() == "inclusive";
 
   // Use a placeholder centrality for the pp case
   const auto activeCentralityStages = isPbPb ? centralityStages
@@ -1675,6 +1681,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       lepton.c_str(),
       correction_label.c_str(),
       requireTrigger ? "_HLT" : "",
+      useInclusiveRhoNormalization ? "_rhoVzWeightedByCentralityInclusiveRho" :
       useCentralityDependentWeights ? "_rhoVzWeightedByCentrality" :
       eventWeights ? eventWeights->suffix().c_str() : "",
       studyJetMatching ? "_jetMatching" : "");
@@ -1726,6 +1733,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
     TNamed("eventWeightSourceDataFile", eventWeights->sourceDataFile().c_str()).Write();
     TNamed("eventWeightSourceMCFile", eventWeights->sourceMCFile().c_str()).Write();
   } else if (useCentralityDependentWeights) {
+    TNamed("rhoNormalization", weightsCen0_30->rhoNormalization().c_str()).Write();
     const auto writeClassWeightMetadata = [](const char* stage, const char* fileName,
                                             const EventWeights& weights) {
       const std::string suffix = std::string("_") + stage;
@@ -1733,6 +1741,7 @@ void analyze_HI_TTreeReader_Zll(const char* collision_type = "PbPb23",
       TNamed(("eventWeightSourceHistogram" + suffix).c_str(), weights.sourceHistogram().c_str()).Write();
       TNamed(("eventWeightSourceDataFile" + suffix).c_str(), weights.sourceDataFile().c_str()).Write();
       TNamed(("eventWeightSourceMCFile" + suffix).c_str(), weights.sourceMCFile().c_str()).Write();
+      TNamed(("eventWeightSourceMCRhoHistogram" + suffix).c_str(), weights.rhoMCSourceHistogram().c_str()).Write();
       TNamed(("eventWeight" + suffix).c_str(), weights.description().c_str()).Write();
     };
     writeClassWeightMetadata("Cen0_30", eventWeightFileCen0_30, *weightsCen0_30);

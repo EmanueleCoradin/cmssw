@@ -535,7 +535,10 @@ void h_stack_Zll(const char* dataFileName,
   const auto label = collisionLabel(dataFile, lumi_pb);
   const auto mcWeight = readMetadata(mcFile, "eventWeight");
   const bool centralityDependentRhoVz = mcWeight == "generator weight * rho * vz (by centrality)";
+  const bool inclusiveRhoNormalization = centralityDependentRhoVz &&
+      readMetadata(mcFile, "rhoNormalization") == "inclusive";
   const char* mcLabel =
+      inclusiveRhoNormalization ? "DY (#rho incl. norm., v_{z})" :
       centralityDependentRhoVz ? "DY (#rho, v_{z} by centrality)" :
       mcWeight == "generator weight * centrality" ? "DY (centrality)" :
       mcWeight == "generator weight * centrality * vz" ? "DY (centrality, v_{z})" :

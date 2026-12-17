@@ -78,6 +78,21 @@ public:
     if (expectedCentrality != "Cen0_100" &&
         sourceHistogram_.compare(0, expectedCentrality.size() + 1, expectedCentrality + "/") != 0)
       throw std::runtime_error(std::string("Wrong source histogram centrality in ") + fileName);
+    if (auto* normalization = file.Get<TNamed>("Metadata/rhoNormalization"))
+      rhoNormalization_ = normalization->GetTitle();
+    if (rhoNormalization_ != "selected" && rhoNormalization_ != "inclusive")
+      throw std::runtime_error("Unknown rho normalization prescription");
+    if (rhoNormalization_ == "inclusive") {
+      if (expectedCentrality == "Cen0_100" || centralityOnly ||
+          order != "rho then vz from rho-corrected MC")
+        throw std::runtime_error("Inclusive-normalized rho weights require a selected class and rho/vz only");
+      rhoMCSourceHistogram_ = metadata("rhoMCSourceHistogram");
+      if (rhoMCSourceHistogram_ != "Cen0_100" + sourceHistogram_.substr(expectedCentrality.size()))
+        throw std::runtime_error("Inclusive-normalized rho weights require the inclusive MC source at the same stage");
+    } else {
+      auto* source = file.Get<TNamed>("Metadata/rhoMCSourceHistogram");
+      rhoMCSourceHistogram_ = source ? source->GetTitle() : sourceHistogram_;
+    }
     sourceDataFile_ = metadata("dataFile");
     sourceMCFile_ = metadata("mcFile");
     // Legacy weight files predate the optional MC trigger selection.
@@ -104,6 +119,8 @@ public:
   const std::string& sourceHistogram() const { return sourceHistogram_; }
   const std::string& sourceDataFile() const { return sourceDataFile_; }
   const std::string& sourceMCFile() const { return sourceMCFile_; }
+  const std::string& rhoNormalization() const { return rhoNormalization_; }
+  const std::string& rhoMCSourceHistogram() const { return rhoMCSourceHistogram_; }
   const std::string& sourceMCTriggerPath() const { return sourceMCTriggerPath_; }
 
 private:
@@ -137,6 +154,8 @@ private:
   std::string sourceHistogram_;
   std::string sourceDataFile_;
   std::string sourceMCFile_;
+  std::string rhoNormalization_ = "selected";
+  std::string rhoMCSourceHistogram_;
   std::string sourceMCTriggerPath_;
 };
 

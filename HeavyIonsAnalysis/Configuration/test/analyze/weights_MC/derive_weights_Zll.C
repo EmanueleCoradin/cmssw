@@ -353,9 +353,11 @@ void writeClosureProjections(TH3D& h, const std::string& suffix) {
 // It requires centralityRebin > 0.
 // Default to the full Z candidate selection, before any jet requirements.
 // centralityStage selects the derivation sample, not a centrality weight.
-// Noninclusive derivations are for closure studies until event-level support exists.
 // maskNonPositiveMC is a preliminary rho/vz-only option: mask denominator bins
-// with non-positive signed yield, report unsupported data and preserve MC yield.
+// with non-positive signed yield and report unsupported data.
+// inclusiveRhoNormalization reproduces the reference data-driven rho prescription:
+// (selected-class data / inclusive data yield) / (inclusive MC / inclusive MC yield).
+// Apply this rho weight to the selected-class MC before deriving shape-only vz weights.
 void derive_weights_Zll(const char* dataFileName,
                         const char* mcFileName,
                         const char* outputFileName = "weights_rho_vz.root",
@@ -366,7 +368,8 @@ void derive_weights_Zll(const char* dataFileName,
                         bool allowZeroNetMCRho = false,
                         bool skipRho = false,
                         const char* centralityStage = "Cen0_100",
-                        bool maskNonPositiveMC = false) {
+                        bool maskNonPositiveMC = false,
+                        bool inclusiveRhoNormalization = false) {
   using namespace zllweights;
 
   if (skipRho && centralityRebin <= 0)
@@ -379,6 +382,9 @@ void derive_weights_Zll(const char* dataFileName,
   if (centrality != "Cen0_100" && centrality != "Cen0_30" &&
       centrality != "Cen30_80" && centrality != "Cen80_100")
     throw std::runtime_error("Unknown centrality stage: " + centrality);
+  if (inclusiveRhoNormalization && (centrality == "Cen0_100" || centralityRebin != 0 || skipRho))
+    throw std::runtime_error("Inclusive rho normalization requires a selected centrality class "
+                             "and no explicit centrality correction");
 
   const auto sameFile = [&](const char* input) {
     std::error_code ec;
@@ -407,6 +413,36 @@ void derive_weights_Zll(const char* dataFileName,
   const double dataIntegral = dataSource.Integral(0, dataSource.GetNbinsX() + 1);
   const double mcIntegral = mcSource.Integral(0, mcSource.GetNbinsX() + 1);
   std::cout << "Derivation histogram: " << histPath << std::endl;
+
+  // For the data-driven reference prescription, the numerator is selected-class
+  // data but the denominator is centrality-inclusive MC. Both are divided by
+  // their respective inclusive integrals at the same Z selection stage.
+  const std::string rhoMCSourceHistogram = inclusiveRhoNormalization
+      ? "Cen0_100/Z/" + stage + "/h_avg_rho" : histPath;
+  const TH1D* rhoMCSource = &mcSource;
+  double rhoDataNormalizationIntegral = dataIntegral;
+  double rhoMCNormalizationIntegral = mcIntegral;
+  double rhoTargetFraction = 1.0;
+  if (inclusiveRhoNormalization) {
+    const std::string inclusiveDirectory = "Cen0_100/Z/" + stage;
+    checkInputs(dataFile, mcFile, inclusiveDirectory);
+    const auto& inclusiveData = require<TH1D>(dataFile, inclusiveDirectory + "/h_avg_rho");
+    rhoMCSource = &require<TH1D>(mcFile, rhoMCSourceHistogram);
+    checkBinning(dataSource, inclusiveData);
+    checkBinning(mcSource, *rhoMCSource);
+    rhoDataNormalizationIntegral = inclusiveData.Integral(0, inclusiveData.GetNbinsX() + 1);
+    rhoMCNormalizationIntegral = rhoMCSource->Integral(0, rhoMCSource->GetNbinsX() + 1);
+    if (!std::isfinite(rhoDataNormalizationIntegral) || rhoDataNormalizationIntegral <= 0.0 ||
+        !std::isfinite(rhoMCNormalizationIntegral) || rhoMCNormalizationIntegral <= 0.0 ||
+        !std::isfinite(dataIntegral) || dataIntegral <= 0.0 ||
+        dataIntegral > rhoDataNormalizationIntegral)
+      throw std::runtime_error("Invalid inclusive rho normalization integrals");
+    rhoTargetFraction = dataIntegral / rhoDataNormalizationIntegral;
+    std::cout << "Inclusive rho MC source: " << rhoMCSourceHistogram << "\n"
+              << "Inclusive data yield: " << rhoDataNormalizationIntegral << "\n"
+              << "Inclusive MC sum of weights: " << rhoMCNormalizationIntegral << "\n"
+              << "Selected data fraction: " << rhoTargetFraction << std::endl;
+  }
 
   // Evaluate closure in centrality, rho and vz before any further forest access.
   const auto jointPath = directory + "/h3_avg_rho_vs_vz_vs_centrality";
@@ -452,7 +488,7 @@ void derive_weights_Zll(const char* dataFileName,
   double rhoUnsupportedDataFraction = 0.0, vzUnsupportedDataFraction = 0.0;
   if (!skipRho) {
     data = cloneHistogram(dataSource, "h_rho_data");
-    mc = cloneHistogram(mcSource, "h_rho_mc");
+    mc = cloneHistogram(*rhoMCSource, "h_rho_mc");
     if (cenCorrectedJoint) {
       mc.reset(rhoInputJoint.ProjectionX("h_rho_mc_centrality_corrected",
           0, rhoInputJoint.GetNbinsY() + 1, 0, rhoInputJoint.GetNbinsZ() + 1, "e"));
@@ -464,6 +500,24 @@ void derive_weights_Zll(const char* dataFileName,
     }
     weights = deriveShapeWeights(*data, *mc, "h_weight_rho", "rho", allowZeroNetMCRho,
                                  maskNonPositiveMC, &rhoUnsupportedDataFraction);
+    if (inclusiveRhoNormalization) {
+      // deriveShapeWeights normalizes both shapes to unity. Restore the
+      // selected data fraction so the ratio uses inclusive denominators.
+      // The opt-in nonpositive-bin mask still redistributes unsupported
+      // data yield over supported bins before this scaling.
+      data->Scale(rhoTargetFraction);
+      weights->Scale(rhoTargetFraction);
+      data->GetYaxis()->SetTitle("Fraction of inclusive data events per bin");
+      mc->GetYaxis()->SetTitle("Fraction of inclusive MC events per bin");
+      weights->GetYaxis()->SetTitle("Data/MC (inclusive normalization)");
+      double weightedFraction = 0.0;
+      for (int i = 0; i <= mc->GetNbinsX() + 1; ++i)
+        weightedFraction += mc->GetBinContent(i) * weights->GetBinContent(i);
+      if (!std::isfinite(weightedFraction) ||
+          std::abs(weightedFraction / rhoTargetFraction - 1.0) > 1e-10)
+        throw std::runtime_error("Inclusive rho correction does not reproduce the selected data fraction on inclusive MC");
+      std::cout << "Rho-weighted inclusive MC fraction: " << weightedFraction << std::endl;
+    }
     correctedJoint = reweightJoint(rhoInputJoint, *weights, WeightAxis::Rho,
         cenWeights ? "h3_mc_centrality_rho_corrected" : "h3_mc_rho_corrected");
   }
@@ -492,18 +546,28 @@ void derive_weights_Zll(const char* dataFileName,
       skipRho ? "h3_mc_centrality_vz_corrected" :
       cenWeights ? "h3_mc_centrality_rho_vz_corrected" : "h3_mc_rho_vz_corrected");
 
-  // All sequential shape corrections must preserve the original selected
-  // MC yield, including the flow bins of every axis.
+  // Include all flow bins in the closure. The reference rho prescription
+  // may change the selected class yield; vz must preserve that new yield.
+  // The legacy shape-only rho prescription must still preserve the original yield.
   const auto integral = [](const TH3D& h) {
     return h.Integral(0, h.GetNbinsX() + 1, 0, h.GetNbinsY() + 1,
                       0, h.GetNbinsZ() + 1);
   };
   const double rhoCorrectedIntegral = integral(vzInputJoint);
   const double finalIntegral = integral(*finalJoint);
-  if (!std::isfinite(rhoCorrectedIntegral) || !std::isfinite(finalIntegral) ||
-      std::abs(rhoCorrectedIntegral / mcIntegral - 1.0) > 1e-10 ||
-      std::abs(finalIntegral / mcIntegral - 1.0) > 1e-10)
-    throw std::runtime_error("Joint corrections do not preserve the inclusive MC yield");
+  const double originalJointIntegral = integral(mcJoint);
+  if (!std::isfinite(mcIntegral) || mcIntegral <= 0.0 ||
+      !std::isfinite(originalJointIntegral) ||
+      std::abs(originalJointIntegral / mcIntegral - 1.0) > 1e-10)
+    throw std::runtime_error("Selected MC rho and joint histogram integrals do not agree");
+  if (!std::isfinite(rhoCorrectedIntegral) || rhoCorrectedIntegral <= 0.0 ||
+      !std::isfinite(finalIntegral) ||
+      (!inclusiveRhoNormalization && std::abs(rhoCorrectedIntegral / mcIntegral - 1.0) > 1e-10) ||
+      std::abs(finalIntegral / rhoCorrectedIntegral - 1.0) > 1e-10)
+    throw std::runtime_error("Joint corrections fail the expected MC yield closure");
+  std::cout << "Selected MC before corrections: " << mcIntegral << "\n"
+            << "Selected MC after rho (or preceding corrections): " << rhoCorrectedIntegral << "\n"
+            << "Selected MC after final correction: " << finalIntegral << std::endl;
   const double cenCorrectedIntegral = cenCorrectedJoint ? integral(*cenCorrectedJoint) : mcIntegral;
   if (!std::isfinite(cenCorrectedIntegral) ||
       std::abs(cenCorrectedIntegral / mcIntegral - 1.0) > 1e-10)
@@ -557,6 +621,7 @@ void derive_weights_Zll(const char* dataFileName,
   meta->cd();
   TNamed("weightType", skipRho ? "sequential centrality and vz shapes; preliminary" :
       cenWeights ? "sequential centrality, rho and vz shapes; preliminary" :
+      inclusiveRhoNormalization ? "reference inclusive-normalized rho and selected-class vz; preliminary" :
       centrality == "Cen0_100" ? "centrality-inclusive sequential rho and vz shapes; preliminary" :
       "centrality-selected sequential rho and vz shapes; preliminary").Write();
   TNamed("derivationCentrality", centrality.c_str()).Write();
@@ -567,6 +632,15 @@ void derive_weights_Zll(const char* dataFileName,
       require<TParameter<int>>(dataFile, "Metadata/correctedElectrons").GetVal()).Write();
   TNamed("sourceHistogram", (skipRho ? jointPath : histPath).c_str()).Write();
   TNamed("closureSourceHistogram", jointPath.c_str()).Write();
+  if (!skipRho) {
+    TNamed("rhoNormalization", inclusiveRhoNormalization ? "inclusive" : "selected").Write();
+    TNamed("rhoMCSourceHistogram", (cenWeights ? jointPath : rhoMCSourceHistogram).c_str()).Write();
+    if (inclusiveRhoNormalization) {
+      TParameter<double>("rhoDataNormalizationIntegral", rhoDataNormalizationIntegral).Write();
+      TParameter<double>("rhoMCNormalizationIntegral", rhoMCNormalizationIntegral).Write();
+      TParameter<double>("rhoTargetFraction", rhoTargetFraction).Write();
+    }
+  }
   TNamed("closureUncertainty", skipRho ?
       "ROOT Sumw2; fixed centrality and vz lookups, no weight uncertainty propagation" :
       cenWeights ?
@@ -580,7 +654,9 @@ void derive_weights_Zll(const char* dataFileName,
   TNamed("dataTriggerPath", dataTrigger ? dataTrigger->GetTitle() : "").Write();
   TNamed("flowPolicy", "separate underflow and overflow; included in normalization").Write();
   TNamed("emptyBinPolicy", maskNonPositiveMC ?
-       "rho/vz: zero weight for non-positive signed MC bins; rescale to preserve original signed MC yield" :
+       (inclusiveRhoNormalization ?
+        "rho/vz: zero weight for non-positive signed MC bins; rescale rho to selected data fraction on inclusive MC and preserve selected rho-corrected yield for vz" :
+        "rho/vz: zero weight for non-positive signed MC bins; rescale to preserve original signed MC yield") :
        !skipRho && allowZeroNetMCRho ?
       "unity for empty data and MC; zero data with MC support or zero-net rho MC gives zero" :
       "unity only for empty data and MC; zero data with MC support gives zero").Write();
