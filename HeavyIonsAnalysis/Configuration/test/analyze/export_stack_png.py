@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 STACKS = ("stack_raw.root", "stack_yield_matched.root", "stack_rhoVzWeighted.root")
+# Keep in sync with dyColor in stack/h_stack_Zll.C (CMS palette).
+DY_COLOR = "#e42536"
 
 
 def occupied_range(values, errors, trim_fraction):
@@ -96,6 +98,28 @@ def components(canvas):
     if len(mc) != 1:
         raise RuntimeError("Expected the current single-DY stack implementation")
     return upper, lower, stack, data, mc[0], frame
+
+
+def restore_dy_color(ROOT, canvas):
+    """Repair legacy canvases whose custom TColor was not serialized."""
+    upper, _, stack, _, mc, _ = components(canvas)
+    color = ROOT.TColor.GetColor(DY_COLOR)
+    # THStack paints its cumulative clone, not necessarily the input histogram.
+    # Do not call stack.Modified(): it also discards the styled drawing frame.
+    for hist in (mc, *list(stack.GetStack())):
+        hist.SetFillColor(color)
+        hist.SetFillStyle(1001)
+        hist.SetLineColor(color)
+    for obj in upper.GetListOfPrimitives():
+        if obj.InheritsFrom("TLegend"):
+            for entry in obj.GetListOfPrimitives():
+                if str(entry.GetLabel()).startswith("DY"):
+                    entry.SetObject(mc)
+                    entry.SetFillColor(color)
+                    entry.SetFillStyle(1001)
+                    entry.SetLineColor(color)
+    upper.Modified()
+    canvas.Modified()
 
 
 def bin_edges(hist):
@@ -345,6 +369,7 @@ def main():
             for path, key in islice(canvas_keys(ROOT, f), args.max_canvases):
                 canvas = key.ReadObj()
                 try:
+                    restore_dy_color(ROOT, canvas)
                     relative = Path(name).stem / path.parent / (path.name + ".png")
                     export(canvas, destination / "full" / relative)
                     zoom(ROOT, canvas, *ranges[path], args.padding_bins,

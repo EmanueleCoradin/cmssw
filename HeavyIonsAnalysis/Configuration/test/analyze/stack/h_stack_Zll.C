@@ -25,6 +25,9 @@
 #include "TList.h"
 #include "TNamed.h"
 #include "TObjString.h"
+#include "TObjArray.h"
+#include "TROOT.h"
+#include "RVersion.h"
 #include "TPad.h"
 #include "TString.h"
 #include "TKey.h"
@@ -558,7 +561,34 @@ void drawStack(TH1* h_data,
   canvas.Modified();
   canvas.Update();
   TDirectory::TContext context(outputDir);
-  if (canvas.Write() <= 0)
+  // ROOT < 6.32 only streams the global color table after >50 new colors.
+  // Persist the actual CMS RGB color in every canvas, even when opened alone.
+#if ROOT_VERSION_CODE >= ROOT_VERSION(6,32,0)
+  TColor::DefinedColors(1);
+  const auto written = canvas.Write();
+  TColor::DefinedColors(-1);
+#else
+  TObjArray colors;
+  colors.SetName("ListOfColors");  // recognized by TCanvas::Streamer on read
+  colors.SetOwner(false);
+  auto* color = gROOT->GetColor(h_mc->GetFillColor());
+  if (!color)
+    throw std::runtime_error("Missing CMS DY color");
+  colors.Add(color);
+  // Reset the legacy change counter to avoid a second ListOfColors entry.
+  TColor::DefinedColors();
+  auto* primitives = canvas.GetListOfPrimitives();
+  primitives->Add(&colors);
+  Int_t written;
+  try {
+    written = canvas.Write();
+  } catch (...) {
+    primitives->Remove(&colors);
+    throw;
+  }
+  primitives->Remove(&colors);
+#endif
+  if (written <= 0)
     throw std::runtime_error("Cannot write canvas: " + std::string(canvas.GetName()));
 
   if (!pdfPath.empty()) {
