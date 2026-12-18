@@ -11,9 +11,9 @@ DY_LIST:   basket-validated MC manifest (default: samples/DY_full_basket_validat
 
 Environment overrides:
   JOBS=32 SHARDS=32                  DY workers and disjoint file groups, for both passes
-  LUMI_PB=0.001648488076             full 2023 HLT_HIEle20Gsf_v10 recorded lumi in pb^-1
-  XSEC_PB=2000                       preliminary NN DY cross section in pb
-  NUCLEAR_SCALING=43264              PbPb inclusive A^2
+  LUMI_PB                            override recorded lumi in pb^-1 (default: normalization.tsv)
+  XSEC_PB                            override nominal NN DY cross section in pb (default: normalization.tsv)
+  NUCLEAR_SCALING                    override PbPb inclusive A^2 (default: normalization.tsv)
   EXPORT_PDF=0                       ROOT canvases only; set 1 to also export PDFs
   OUTPUT_PARENT=production_runs      parent of unique, non-overwriting run directories
 
@@ -33,9 +33,29 @@ cd -- "$analysis_dir"
 
 jobs=${JOBS:-32}
 shards=${SHARDS:-32}
-lumi=${LUMI_PB:-0.001648488076}
-xsec=${XSEC_PB:-2000}
-nuclear=${NUCLEAR_SCALING:-43264}
+registry="$analysis_dir/normalization.tsv"
+# Same registry and adoption statuses as stack/StackConfig_Zll.h.
+normalization_value() {
+    awk -F '\t' -v kind="$1" -v key="$2" '
+        NR > 1 && $1 == kind && $2 == key {
+            count++; value=$3
+            if ($5 !~ /^(nominal|recorded|estimated|assumed)$/) invalid=1
+        }
+        END {
+            if (count != 1 || invalid || value == "" || value == "NA") {
+                print "Missing, duplicate or unadopted normalization: " key > "/dev/stderr"
+                exit 1
+            }
+            print value
+        }
+    ' "$registry"
+}
+default_lumi=$(normalization_value lumi_pb PbPb23_ElectronV10Full)
+default_xsec=$(normalization_value xsec_pb PbPb23_DYto2L2Jets)
+default_nuclear=$(normalization_value nuclear PbPb23_A2)
+lumi=${LUMI_PB:-$default_lumi}
+xsec=${XSEC_PB:-$default_xsec}
+nuclear=${NUCLEAR_SCALING:-$default_nuclear}
 pdf=${EXPORT_PDF:-0}
 
 [[ $jobs =~ ^[1-9][0-9]*$ && $shards =~ ^[1-9][0-9]*$ ]] ||
@@ -71,6 +91,7 @@ trap 'echo "Workflow failed (line $LINENO); inspect $run_dir/logs" >&2' ERR
 mkdir -- "$run_dir/logs"
 cp -- "$data_list" "$run_dir/data_list.txt"
 cp -- "$dy_list" "$run_dir/dy_list.txt"
+cp -- "$registry" "$run_dir/normalization.tsv"
 data_list="$run_dir/data_list.txt"
 dy_list="$run_dir/dy_list.txt"
 
@@ -87,7 +108,7 @@ w1="${weight_prefix}_Cen30_80.root"
     git rev-parse HEAD 2>/dev/null || true
     printf 'Data list: %s\nDY list: %s\nDY jobs: %s; shards: %s\nLumi [pb^-1]: %s; xsec [pb]: %s; nuclear scaling: %s\nPDF: %s\n' \
         "$data_list" "$dy_list" "$jobs" "$shards" "$lumi" "$xsec" "$nuclear" "$pdf"
-    sha256sum -- "$data_list" "$dy_list"
+    sha256sum -- "$data_list" "$dy_list" "$run_dir/normalization.tsv"
 } | tee "$run_dir/run.txt"
 
 stage() {

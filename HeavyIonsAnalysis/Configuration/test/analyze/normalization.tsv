@@ -1,0 +1,23 @@
+kind	key	value	stat_uncertainty	status	source
+lumi_pb	PbPb23_ElectronV10Full	0.001648488076	NA	recorded	HLT_HIEle20Gsf_v10 recorded luminosity; verify analyzed certified lumi coverage
+lumi_pb	PbPb23_ElectronPrime012	0.000159831242	NA	estimated	Legacy Prime0-2 estimate, 3/32 of all-version trigger luminosity
+lumi_pb	PbPb23_ElectronV10Prime012	0.000154545757125	NA	estimated	Legacy Prime0-2 estimate, 3/32 of v10 luminosity
+lumi_pb	PbPb23_MuonPrime012	0.000154155276	NA	estimated	Legacy Prime0-2 muon estimate
+nuclear	PbPb23_A2	43264	NA	assumed	Inclusive NN binary scaling, A=208; not a centrality-dependent correction
+xsec_pb	PbPb23_DYto2L2Jets	1999	1.122	nominal	GenXSecAnalyzer 2026-12-18; /DYto2L-2Jets_MLL-50_TuneCP5_5p36TeV_amcatnloFXFX-pythia8/HINPbPbSpring23MiniAOD-132X_mcRun3_2023_realistic_HI_v9-v3/MINIAODSIM; full 29444782 events; after matching and filter; statistical uncertainty only
+xsec_pb	PbPb23_WWto2L2Nu	2.851	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_WZto3LNu	1.325	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_WZto2L2Q	1.941	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_ZZto4L	0.4027	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_ZZto2L2Nu	0.266	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_ZZto2L2Q	1.881	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_TT	69.27	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_singleT	3.14	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_singleTbar	3.14	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_DYto2Tau	559.5	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_WplusToMuplusNu	2719	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_WminusToMuminusNu	2957	NA	reference_only	Trieste pinned MC_samples.h, 24818506602796f751e8665cd31aca601e06f1cb; verify for this dataset with GenXSecAnalyzer
+xsec_pb	PbPb23_WplusToEplusNu	NA	NA	pending	No independently verified cross section adopted
+xsec_pb	PbPb23_WminusToEminusNu	NA	NA	pending	No independently verified cross section adopted
+xsec_pb	PbPb23_DYto2E	NA	NA	pending	No independently verified cross section adopted
+xsec_pb	PbPb23_DYto2Mu	NA	NA	pending	No independently verified cross section adopted

@@ -817,6 +817,7 @@ void h_stack_Zll(const char* configuration,
                  const char* yieldReferenceMCFileName = "") {
   using namespace zllstack;
 
+  const auto stackConfigurations = loadStackConfigurations();
   const auto it = stackConfigurations.find(configuration);
   if (it == stackConfigurations.end()) {
     std::cerr << "Available stacking configurations:" << std::endl;
